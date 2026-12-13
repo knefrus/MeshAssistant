@@ -470,7 +470,7 @@ function applyPageAssistantsState({ state, url: resolvedUrl = "", profileId = nu
             loading_journal: ["Журнал загружается", "После загрузки проверим подключение."],
             workspace_missing: ["Авторизуйтесь в журнале", "Откройте Кабинет учителя."],
             year_mismatch: ["Учебный год не совпадает", "Для страницы журнала и корневого адреса указаны разные учебные годы. Обновите журнал."],
-            year_missing: ["Добро пожаловать!", "Для корректной работы МЭШ Ассистента выйдите из профиля МЭШ и войдите снова. Перед нажатием кнопки откройте меню профиля в журнале. Затем откройте раздел «Учитель»."],
+            year_missing: ["Добро пожаловать!", "Для корректной работы МЭШ Ассистента выйдите из профиля МЭШ и войдите снова. Затем откройте раздел «Учитель»."],
             store_unverified: ["Не удалось проверить хранилище вкладки", "Дождитесь загрузки журнала и вернитесь в панель."],
             incomplete: ["Не удалось определить профиль", "Откройте рабочую страницу учителя и обновите вкладку."],
             cookie_mismatch: ["Данные сессии различаются", "Данные входа для страницы журнала и корневого адреса не совпадают. Обновите журнал."],
@@ -558,18 +558,7 @@ document.querySelectorAll(".link-btn[data-url]").forEach(btn => {
 const logoutButton = document.getElementById("journalLogout");
 const logoutDialog = document.getElementById("logoutDialog");
 const logoutAction = document.getElementById("logoutAction");
-
-function clickJournalLogout(expectedUrl) {
-    if (location.href !== expectedUrl || document.visibilityState !== "visible") return false;
-    const buttons = [...document.querySelectorAll('button[type="button"][data-qa-id="MenuItemDropdown"]')]
-        .filter(button => button.textContent.trim() === "Выход" &&
-            !button.matches(":disabled, [aria-disabled=true]") &&
-            !button.closest("[inert], [hidden], [aria-hidden=true]") &&
-            button.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
-    if (buttons.length !== 1) return false;
-    buttons[0].click();
-    return true;
-}
+const logoutUrl = "https://school.mos.ru/v3/auth/logout";
 
 async function activeJournalTab() {
     const mode = chrome.extension.inIncognitoContext;
@@ -607,16 +596,9 @@ logoutButton.addEventListener("click", async event => {
             notice.textContent = "Вкладка или состояние журнала изменились. Выход отменён.";
             return;
         }
-        const [frame] = await chrome.scripting.executeScript({
-            target: { tabId: tab.id, frameIds: [0] },
-            func: clickJournalLogout,
-            args: [tab.url]
-        });
-        if (!frame?.result) {
-            notice.textContent = "Откройте меню профиля в журнале и выберите «Выход». Затем войдите снова.";
-        }
+        await chrome.tabs.update(tab.id, { url: logoutUrl });
     } catch {
-        notice.textContent = "Не удалось нажать «Выход». Выберите «Выход» в меню профиля МЭШ.";
+        notice.textContent = "Не удалось открыть страницу выхода. Выберите «Выход» в меню профиля МЭШ.";
     } finally {
         logoutButton.disabled = false;
     }
