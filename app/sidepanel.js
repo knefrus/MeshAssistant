@@ -688,9 +688,7 @@ restoreConnectionBtn.addEventListener("click", async event => {
         });
         const after = await journalRecoveryTarget(storeId);
         if (!sameContext(after) || after.token) throw new Error("Removal not verified");
-        // tabs.onUpdated (complete) triggers the normal teacher session check.
-        await chrome.tabs.reload(id);
-        connectionNotice.textContent = "Cookie aupd_token удалена. Войдите в журнал. Подключение проверится автоматически.";
+        connectionNotice.textContent = "Токен авторизации удалён. Обновите страницу журнала вручную.";
     } catch {
         connectionNotice.textContent = started
             ? "Восстановление прервано. Cookie aupd_token могла быть удалена. Проверьте вход в журнал."

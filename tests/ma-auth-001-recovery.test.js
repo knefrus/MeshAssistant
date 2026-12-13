@@ -89,7 +89,7 @@ for (const mode of [false, true]) {
         await h.recover();
         assert.equal(h.writes.length, 1);
         assert.deepEqual(h.data, keep);
-        assert.deepEqual(h.reloads, [11]);
+        assert.deepEqual(h.reloads, []);
     });
 }
 
@@ -119,14 +119,15 @@ test("MA-AUTH-001 incomplete expiry never signals success or reloads", async () 
     assert.doesNotMatch(h.nodes.connectionNotice.textContent, /private|успешно/);
 });
 
-test("MA-AUTH-001 removing the final journal cookie still reloads exactly once", async () => {
+test("MA-AUTH-001 successful token removal prompts for a manual reload only", async () => {
     for (const mode of [true, false]) {
         const h = harness(mode);
         h.data.splice(3);
         h.data.splice(1, 1);
         await h.recover();
         assert.deepEqual(h.data.map(c => c.name), ["profile_id"]);
-        assert.deepEqual(h.reloads, [11]);
+        assert.match(h.nodes.connectionNotice.textContent, /Обновите страницу журнала вручную/);
+        assert.deepEqual(h.reloads, []);
     }
 });
 
@@ -178,7 +179,7 @@ test("MA-AUTH-001 only the shared aupd_token expires even if getAll is unavailab
     await h.recover();
     assert.equal(h.writes.length, 1);
     assert.equal(h.writes[0].domain, ".mos.ru");
-    assert.deepEqual(h.reloads, [11]);
+    assert.deepEqual(h.reloads, []);
 });
 
 test("MA-AUTH-001 a newly visible local token is never removed or retried", async () => {
@@ -218,5 +219,5 @@ test("MA-AUTH-001 dialog discloses shared sign-out and defaults to cancellation"
     assert.match(dialog, /общую cookie авторизации.*mos\.ru/);
     assert.match(dialog, /повторный вход.*связанн/);
     assert.match(dialog, /value="cancel" autofocus/);
-    assert.match(dialog, /value="restore">Удалить aupd_token и обновить/);
+    assert.match(dialog, /value="restore">Удалить aupd_token<\/button>/);
 });
