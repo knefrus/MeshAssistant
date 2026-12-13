@@ -558,7 +558,7 @@ async function reloadJournalOnce() {
         return requestTeacherSession({ retries: 0 });
     }
     reloadedJournalTab = id;
-    await chrome.tabs.reload(id).catch(() => requestTeacherSession({ retries: 0 }));
+    await chrome.tabs.reload(id, { bypassCache: true }).catch(() => requestTeacherSession({ retries: 0 }));
 }
 
 async function requestTeacherSession({ invalidate = false, retries = 2 } = {}) {
