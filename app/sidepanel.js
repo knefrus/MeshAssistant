@@ -622,31 +622,38 @@ checkConnectionBtn.addEventListener("click", async () => {
 });
 
 // Only the panel can initiate recovery. Never accept a URL, cookie or store from a message.
-async function journalRecoveryTarget(previousStore) {
-    const [tab] = await chrome.tabs.query({ active: true, windowId: currentWindowId });
+async function journalRecoveryTarget() {
     const mode = chrome.extension.inIncognitoContext;
     if (chrome.runtime.getManifest().incognito !== "split" || typeof mode !== "boolean" ||
-        !Number.isInteger(currentWindowId) || !Number.isInteger(tab?.id) || !tab.active ||
+        !Number.isInteger(currentWindowId)) return null;
+    const tabs = await chrome.tabs.query({ active: true, windowId: currentWindowId });
+    const [tab] = tabs;
+    if (tabs.length !== 1 || !Number.isInteger(tab?.id) || !tab.active ||
         tab.windowId !== currentWindowId || tab.incognito !== mode || tab.status !== "complete" ||
         !MeshSubjectContext.isTeacherWorkspaceUrl(tab.url)) return null;
 
+    const root = "https://school.mos.ru/";
     const stores = await chrome.cookies.getAllCookieStores();
     const memberships = stores.filter(store => store.tabIds.includes(tab.id));
-    if (memberships.length > 1 || (!mode && !memberships[0]?.id)) return null;
-    // Private split contexts can omit their store from enumeration. Always use
-    // their default route. An empty final read may only confirm a previous write.
-    const query = { url: tab.url };
-    if (!mode) query.storeId = memberships[0].id;
-    const cookies = await chrome.cookies.getAll(query);
-    const storeId = cookies.length ? cookies[0].storeId : memberships[0]?.id ?? previousStore;
-    if (!storeId || cookies.some(c => c.storeId !== storeId) ||
+    if (memberships.length > 1 || (!mode && memberships.length !== 1)) return null;
+    // Same store proof as the split worker, including omitted private memberships.
+    const token = await chrome.cookies.get({ url: root, name: "aupd_token" });
+    const storeId = token?.storeId;
+    if (!token?.value || !storeId || token.partitionKey ||
         (memberships.length && memberships[0].id !== storeId)) return null;
-
-    const names = ["aid", "subsystem_id", "aupd_current_role", "profile_id", "aupd_token"];
-    const targets = cookies.filter(c => !c.partitionKey && names.includes(c.name) &&
-        (c.hostOnly ? c.domain === "school.mos.ru" : c.domain === ".school.mos.ru"))
-        .sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name));
-    return { id: tab.id, url: tab.url, storeId, mode, targets };
+    const getProfile = url => chrome.cookies.get({ url, name: "profile_id", ...(!mode && { storeId }) });
+    const [profile, page] = await Promise.all([getProfile(root), getProfile(tab.url)]);
+    if (profile || page) {
+        if (![profile, page].every(c => c?.name === "profile_id" && c.storeId === storeId &&
+            !c.partitionKey && c.path === "/" && c.value &&
+            ((c.hostOnly === true && c.domain === "school.mos.ru") ||
+             (c.hostOnly === false && c.domain === ".school.mos.ru"))) ||
+            profile.domain !== page.domain || profile.value !== page.value) return null;
+    }
+    const current = await chrome.tabs.get(tab.id);
+    if (!current?.active || current.id !== tab.id || current.windowId !== tab.windowId ||
+        current.incognito !== mode || current.status !== "complete" || current.url !== tab.url) return null;
+    return { id: tab.id, url: tab.url, storeId, mode, token: token.value, profile };
 }
 
 restoreConnectionBtn.addEventListener("click", async event => {
@@ -657,11 +664,11 @@ restoreConnectionBtn.addEventListener("click", async event => {
     try {
         const original = await journalRecoveryTarget();
         if (!original) {
-            connectionNotice.textContent = "Откройте рабочую вкладку учителя в этом окне и дождитесь загрузки. Хранилище не подтверждено.";
+            connectionNotice.textContent = "Не удалось однозначно подтвердить вкладку, хранилище или принадлежность profile_id журналу. Данные не изменены.";
             return;
         }
-        if (!original.targets.length) {
-            connectionNotice.textContent = "Нет отдельных cookies входа для этой страницы. Общие cookies mos.ru и хранилища сайта не изменены.";
+        if (!original.profile) {
+            connectionNotice.textContent = "Cookie profile_id журнала не найдена. Данные не изменены.";
             return;
         }
         if (currentIsClassJournal) return;
@@ -672,32 +679,28 @@ restoreConnectionBtn.addEventListener("click", async event => {
         });
         if (!confirmed) return;
 
-        const { id, url, storeId, mode, targets } = original;
-        for (let i = 0; i <= targets.length; i++) {
-            const live = await journalRecoveryTarget(i === targets.length ? storeId : undefined);
-            if (currentIsClassJournal || live?.id !== id || live.url !== url || live.mode !== mode ||
-                live.storeId !== storeId || live.targets.length !== targets.length - i ||
-                live.targets.some((c, j) => {
-                    const expected = targets[i + j];
-                    return c.name !== expected.name || c.domain !== expected.domain ||
-                        c.path !== expected.path || c.value !== expected.value;
-                })) throw new Error("Session changed");
-            if (i === targets.length) break;
+        const { id, url, storeId, mode, token, profile } = original;
+        const sameSession = live => live?.id === id && live.url === url && live.mode === mode &&
+            live.storeId === storeId && live.token === token;
+        const live = await journalRecoveryTarget();
+        if (currentIsClassJournal || !sameSession(live) || live.profile?.domain !== profile.domain ||
+            live.profile.value !== profile.value) throw new Error("Session changed");
 
-            // Expire the exact domain/path. URL-only removal can select a parent-domain cookie.
-            const c = targets[i];
-            started = true;
-            await chrome.cookies.set({
-                url: "https://school.mos.ru/", name: c.name, path: c.path, value: "", expirationDate: 1,
-                secure: c.secure, httpOnly: c.httpOnly,
-                ...(!c.hostOnly && { domain: c.domain }), ...(!mode && { storeId })
-            });
-        }
+        // Expire only this domain/path. URL-only removal could select a parent cookie.
+        started = true;
+        await chrome.cookies.set({
+            url: "https://school.mos.ru/", name: "profile_id", path: "/", value: "", expirationDate: 1,
+            secure: live.profile.secure, httpOnly: live.profile.httpOnly,
+            ...(!profile.hostOnly && { domain: profile.domain }), ...(!mode && { storeId })
+        });
+        const after = await journalRecoveryTarget();
+        if (!sameSession(after) || after.profile) throw new Error("Removal not verified");
+        // tabs.onUpdated (complete) triggers the normal teacher session check.
         await chrome.tabs.reload(id);
-        connectionNotice.textContent = "Cookies журнала удалены. После загрузки проверьте подключение.";
+        connectionNotice.textContent = "Cookie profile_id удалена. После загрузки журнал пройдёт повторную проверку.";
     } catch {
         connectionNotice.textContent = started
-            ? "Восстановление прервано. Часть cookies могла быть удалена. Проверьте подключение."
+            ? "Восстановление прервано. Cookie profile_id могла быть удалена. Проверьте подключение."
             : "Не удалось подтвердить вкладку и сеанс. Cookies не изменены.";
     } finally {
         restoreConnectionBtn.disabled = checkConnectionBtn.disabled = false;

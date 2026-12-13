@@ -682,10 +682,10 @@
     <dialog id="restoreDialog" class="guide-dialog" aria-labelledby="restoreTitle" aria-describedby="restoreWarning">
         <div class="guide-header"><span class="guide-title" id="restoreTitle">Восстановить подключение?</span></div>
         <form method="dialog" class="guide-body">
-            <p id="restoreWarning">Будут удалены cookies входа и профиля school.mos.ru в текущем режиме. Это может завершить сеанс журнала во всех его окнах. Активная вкладка обновится. Сохраните изменения перед продолжением.</p>
-            <p>Настройки расширения, избранное и история отчётов сохранятся.</p>
+            <p id="restoreWarning">Расширение удалит только cookie profile_id журнала school.mos.ru и обновит активную вкладку. Это может повлиять на выбор профиля в других окнах этого режима. Сохраните изменения перед продолжением.</p>
+            <p>Токен входа, общие cookies mos.ru, настройки расширения и отчёты останутся без изменений.</p>
             <button type="submit" class="btn btn-secondary" value="cancel" autofocus>Отмена</button>
-            <button type="submit" class="btn btn-danger" value="restore">Удалить cookies и обновить</button>
+            <button type="submit" class="btn btn-danger" value="restore">Удалить profile_id и обновить</button>
         </form>
     </dialog>
 
