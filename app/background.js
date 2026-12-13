@@ -2834,10 +2834,18 @@ async function readAvailableTeacherContext(windowId, trace) {
     const candidates = [...inWindow.filter(tab => tab.active), ...inWindow.filter(tab => !tab.active), ...fallback];
     if (!candidates.length) throw smartPickReadError("NO_JOURNAL");
     let refusal;
+    let loadingJournal = false;
     for (const tab of candidates) {
         if (!MeshSubjectContext.isTeacherWorkspaceUrl(tab.url)) continue;
+        if (trace?.needsSessionRefresh && tab.status === "loading") {
+            loadingJournal = true;
+            continue;
+        }
         try {
-            if (trace) Object.assign(trace, { stage: "tab", store: "unchecked", http: null, url: tab.url });
+            if (trace) Object.assign(trace, {
+                stage: "tab", store: "unchecked", http: null, url: tab.url,
+                reloadTabId: tab.active && tab.windowId === windowId && tab.status === "complete" ? tab.id : undefined
+            });
             const context = await readLessonTabContext(tab, trace);
             if (scope.storeId !== null && scope.storeId !== context.owner.storeId) {
                 throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
@@ -2856,6 +2864,7 @@ async function readAvailableTeacherContext(windowId, trace) {
             }
         }
     }
+    if (!refusal && loadingJournal) throw smartPickReadError("JOURNAL_LOADING");
     if (trace && !refusal && trace.panel) {
         throw smartPickReadError("NO_TEACHER_WORKSPACE");
     }
@@ -2889,9 +2898,9 @@ async function describeSessionCookies(url) {
     } catch { return null; }
 }
 
-async function readPanelTeacherSession(windowId, panel = false) {
+async function readPanelTeacherSession(windowId, panel = false, needsSessionRefresh = false) {
     if (isSplitSessionMode()) {
-        const trace = { stage: "navigation", store: "unchecked", http: null, panel };
+        const trace = { stage: "navigation", store: "unchecked", http: null, panel, needsSessionRefresh };
         try {
             const context = await readAvailableTeacherContext(windowId, trace);
             const { profileId, academicYearId, windowId: journalWindowId } = context.owner;
@@ -2900,6 +2909,7 @@ async function readPanelTeacherSession(windowId, panel = false) {
             const { stage, store, url } = trace;
             const http = Number.isInteger(error?.http) ? error.http : trace.http;
             const states = {
+                JOURNAL_LOADING: "loading_journal",
                 NO_JOURNAL: "missing", NO_TEACHER_WORKSPACE: "workspace_missing", AMBIGUOUS_SESSION: "ambiguous",
                 PROFILE_CONTEXT_CHANGED: "checking", TEACHER_CHECK_UNAVAILABLE: "unavailable",
                 COOKIE_READ_FAILED: "unavailable", ACADEMIC_YEAR_MISSING: "year_missing",
@@ -2909,12 +2919,15 @@ async function readPanelTeacherSession(windowId, panel = false) {
             };
             const code = typeof error?.code === "string" && Object.hasOwn(states, error.code) ? error.code : "CHECK_FAILED";
             const state = states[code] || "unavailable";
+            if (state === "loading_journal") return { state };
             const year = code === "ACADEMIC_YEAR_MISSING" && ["missing", "invalid"].includes(error.year)
                 ? error.year : undefined;
             if (!panel) return { state };
             const cookies = await describeSessionCookies(url);
             const pageOnly = stage === "token" && !cookies?.root.aupd_token.present && cookies?.page.aupd_token.present;
             return { state: pageOnly ? "cookie_mismatch" : state,
+                ...(needsSessionRefresh && state === "year_missing" && year === "missing" &&
+                    Number.isInteger(trace.reloadTabId) && { reloadTabId: trace.reloadTabId }),
                 diagnostic: { stage, code, store, http, cookies, year } };
         }
     }
@@ -3076,7 +3089,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     if (action === "teacher_session:state") {
         const panel = !sender?.tab && Boolean(sender?.url) && sender.url === chrome.runtime.getURL?.("sidepanel.html");
-        readPanelTeacherSession(msg.windowId, panel).then(({ profileId, academicYearId, journalWindowId, ...result }) => {
+        readPanelTeacherSession(msg.windowId, panel, panel && msg.needsSessionRefresh === true).then(({ profileId, academicYearId, journalWindowId, ...result }) => {
             sendResponse?.(panel && profileId ? { ...result, profileId, academicYearId, journalWindowId } : result);
         })
             .catch(() => sendResponse?.({ state: "unavailable" }));
@@ -3846,6 +3859,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const targetTab = inWindow.find(t => t.active) || inWindow[0] || others.find(t => t.active) || others[0];
             if (targetTab) {
                 await chrome.tabs.update(targetTab.id, { active: true });
+                // Activating an already active tab does not fire tabs.onActivated.
+                if (isSchoolMos && msg.needsSessionRefresh === true && !sender?.tab &&
+                    sender?.url === chrome.runtime.getURL("sidepanel.html") &&
+                    (targetTab.active || targetTab.windowId !== msg.windowId)) {
+                    invalidateLessonsSchedule(msg.windowId, "journal_routing_changed");
+                }
                 if (targetTab.windowId !== msg.windowId) {
                     await chrome.windows.update(targetTab.windowId, { focused: true });
                 }

@@ -432,7 +432,7 @@ test("MA-AUTH-001 panel stops after two retries, explains year conflict and igno
             return { state: "checking", diagnostic: { stage: "year_mismatch" } };
         }
     });
-    const start = source.indexOf("async function requestTeacherSession(");
+    const start = source.indexOf("let needsSessionRefresh");
     vm.runInContext(source.slice(start, source.indexOf("document.querySelectorAll", start)), env);
     const stale = env.requestTeacherSession();
     await env.requestTeacherSession();
@@ -474,7 +474,7 @@ test("MA-AUTH-001 diagnostic text stays local and is cleared on recovery", async
 
 test("MA-AUTH-001 year refusal remains visible during retries and page notifications", async () => {
     const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
-    const start = source.indexOf("async function requestTeacherSession(");
+    const start = source.indexOf("let needsSessionRefresh");
     const rendered = [], timers = [];
     const env = vm.createContext({
         teacherSessionRequest: 0, currentIsClassJournal: false, contextRetryTimer: null,
@@ -504,4 +504,82 @@ test("MA-AUTH-001 distinguishes missing and rejected aid at the actual lookup wi
         assert.doesNotMatch(JSON.stringify(result), /2026|bad|synthetic-token/);
     }
     assert.equal(h.calls.some(c => c.type === "fetch"), false);
+});
+
+test("MA-AUTH-001 recovery waits for a loaded journal and preserves another usable window", async () => {
+    for (const incognito of [false, true]) {
+        const h = harness({ incognito });
+        const ask = () => h.send({ action: "teacher_session:state", windowId: 7, needsSessionRefresh: true },
+            { url: h.env.chrome.runtime.getURL("sidepanel.html") });
+        h.state.tab.status = "loading";
+        assert.equal((await ask()).state, "loading_journal");
+        assert.equal(h.calls.length, 0);
+        h.state.stores = [{ id: incognito ? "1" : "0", tabIds: [11, 12] }];
+        h.state.secondTab = { ...h.state.tab, id: 12, windowId: 8, status: "complete" };
+        assert.equal((await ask()).journalWindowId, 8);
+        h.state.secondTab = null;
+        h.state.tab.status = "complete";
+        delete h.state.values.aid;
+        assert.equal((await ask()).reloadTabId, 11);
+        h.state.tab.active = false;
+        assert.equal((await ask()).reloadTabId, undefined);
+        h.change("aid", "82");
+        assert.equal((await ask()).state, "authorized");
+    }
+});
+
+test("MA-AUTH-001 recovery resets after last journal loss and permits one explicit reload", async () => {
+    const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
+    const start = source.indexOf("let needsSessionRefresh");
+    const requests = [], reloads = [], rendered = [];
+    let reply = { state: "authorized" };
+    const tab = { id: 11, windowId: 7, incognito: false, active: true, status: "complete", url: "https://school.mos.ru/teacher/journal" };
+    const env = vm.createContext({
+        teacherSessionRequest: 0, currentIsClassJournal: false, contextRetryTimer: null, currentWindowId: 7,
+        clearTimeout() {}, setTimeout() { throw Error("unexpected retry"); },
+        applyPageAssistantsState: state => rendered.push(state),
+        sendMessageToBackground: async msg => { requests.push(msg.needsSessionRefresh); return { ...reply }; },
+        MeshSubjectContext: harness().env.MeshSubjectContext,
+        chrome: { extension: { inIncognitoContext: false }, tabs: {
+            get: async () => ({ ...tab }), reload: async id => reloads.push(id)
+        } }
+    });
+    vm.runInContext(source.slice(start, source.indexOf("document.querySelectorAll", start)), env);
+    const ask = () => env.requestTeacherSession({ retries: 0 });
+    await ask();
+    reply = { state: "missing" };
+    await ask();
+    reply = { state: "year_missing", reloadTabId: 11 };
+    await ask();
+    assert.deepEqual(requests, [true, false, true]);
+    assert.equal(rendered.at(-1).offerReload, true);
+    assert.deepEqual(reloads, []);
+    await Promise.all([env.reloadJournalOnce(), env.reloadJournalOnce()]);
+    assert.deepEqual(reloads, [11]);
+    await ask();
+    assert.equal(rendered.at(-1).offerReload, false);
+    reply = { state: "authorized" };
+    await ask();
+    await ask();
+    assert.equal(requests.at(-1), false);
+    reply = { state: "missing" };
+    await ask();
+    reply = { state: "year_missing", reloadTabId: 11 };
+    await ask();
+    tab.incognito = true;
+    await env.reloadJournalOnce();
+    assert.deepEqual(reloads, [11]);
+});
+
+test("MA-AUTH-001 journal link rechecks even when the target is already active", async () => {
+    const h = harness({ incognito: false });
+    const notifications = [], activations = [];
+    h.env.chrome.runtime.sendMessage = async msg => notifications.push(msg);
+    h.env.chrome.tabs.update = async id => activations.push(id);
+    h.send({ action: "open_url", needsSessionRefresh: true, windowId: 7, url: "https://school.mos.ru" },
+        { url: h.env.chrome.runtime.getURL("sidepanel.html") });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(activations, [11]);
+    assert.equal(notifications.filter(m => m.type === "mesh_context_changed" && m.windowId === 7).length, 1);
+    assert.equal(h.calls.length, 0);
 });

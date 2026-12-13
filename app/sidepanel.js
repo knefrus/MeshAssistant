@@ -427,7 +427,7 @@ function formatSessionDiagnostic({ stage, code, store, http, cookies, year }) {
     return lines.join("\n");
 }
 
-function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
+function applyPageAssistantsState({ state, diagnostic, offerReload, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
     const isSchoolMos = state === "authorized" && isSchoolMosUrl(resolvedUrl);
     const lostWorkspace = currentIsClassJournal && !isSchoolMos;
     if (isSchoolMos) hasAuthorizedTeacherSession = true;
@@ -478,8 +478,10 @@ function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", pr
         const status = state === "signed_out" && hasAuthorizedTeacherSession ? "lost" : state;
         const details = document.getElementById("sessionDiagnostic");
         details.hidden = !diagnostic;
+        document.getElementById("journalReloadOffer").hidden = !offerReload;
         document.getElementById("sessionDiagnosticText").textContent = diagnostic ? formatSessionDiagnostic(diagnostic) : "";
         const copy = {
+            loading_journal: ["Журнал загружается", "После загрузки проверим подключение."],
             workspace_missing: ["Откройте рабочую страницу учителя", "На открытой странице МЭШ не удалось распознать журнал."],
             year_mismatch: ["Учебный год не совпадает", "Для страницы журнала и корневого адреса указаны разные учебные годы. Обновите журнал."],
             year_missing: ["Не подтверждён учебный год", diagnostic?.year === "invalid"
@@ -531,12 +533,34 @@ function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", pr
     }
 }
 
+// Each panel starts cold, including a new window after a browser restart.
+let needsSessionRefresh = true;
+let offeredJournalTab = null;
+let reloadedJournalTab = null;
+
+async function reloadJournalOnce() {
+    const id = offeredJournalTab;
+    if (!Number.isInteger(id) || id === reloadedJournalTab) return;
+    offeredJournalTab = null;
+    const request = teacherSessionRequest;
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (request !== teacherSessionRequest) return;
+    if (!needsSessionRefresh || !tab?.active || tab.id !== id || tab.windowId !== currentWindowId ||
+        typeof tab.incognito !== "boolean" || tab.incognito !== chrome.extension?.inIncognitoContext ||
+        tab.status !== "complete" || !MeshSubjectContext.isTeacherWorkspaceUrl(tab.url)) {
+        return requestTeacherSession({ retries: 0 });
+    }
+    reloadedJournalTab = id;
+    await chrome.tabs.reload(id).catch(() => requestTeacherSession({ retries: 0 }));
+}
+
 async function requestTeacherSession({ invalidate = false, retries = 2 } = {}) {
     clearTimeout(contextRetryTimer);
     const request = ++teacherSessionRequest;
+    if (invalidate) needsSessionRefresh = true;
     // Keep an existing refusal readable while rechecking. Revoke active access immediately.
     if (request === 1 || (invalidate && currentIsClassJournal)) applyPageAssistantsState({ state: "checking" });
-    const result = await sendMessageToBackground({ action: "teacher_session:state" })
+    const result = await sendMessageToBackground({ action: "teacher_session:state", needsSessionRefresh })
         .catch(() => ({ state: "unavailable" }));
     if (request !== teacherSessionRequest) return;
     const retry = retries > 0 && ["checking", "unavailable", "store_unverified", "year_missing", "incomplete"].includes(result?.state);
@@ -544,7 +568,16 @@ async function requestTeacherSession({ invalidate = false, retries = 2 } = {}) {
         const stage = result.diagnostic?.stage;
         result.state = ["year_mismatch", "cookie_mismatch"].includes(stage) ? stage : "changed";
     }
-    applyPageAssistantsState(result || { state: "unavailable" });
+    if (result?.state === "authorized") {
+        needsSessionRefresh = false;
+        reloadedJournalTab = null;
+    } else if (["missing", "workspace_missing", "signed_out"].includes(result?.state)) {
+        needsSessionRefresh = true;
+    }
+    const id = result?.reloadTabId;
+    offeredJournalTab = needsSessionRefresh && result?.state === "year_missing" &&
+        Number.isInteger(id) && id !== reloadedJournalTab && (!retry || id === offeredJournalTab) ? id : null;
+    applyPageAssistantsState({ ...(result || { state: "unavailable" }), offerReload: offeredJournalTab !== null });
     if (retry) {
         contextRetryTimer = setTimeout(() => requestTeacherSession({ retries: retries - 1 }), 450);
     }
@@ -554,9 +587,15 @@ document.querySelectorAll(".link-btn[data-url]").forEach(btn => {
     btn.addEventListener("click", () => {
         sendMessageToBackground({
             action: "open_url",
+            needsSessionRefresh,
             url: btn.dataset.url
         });
     });
+});
+
+document.getElementById("reloadJournalOnce").addEventListener("click", () => {
+    document.getElementById("journalReloadOffer").hidden = true;
+    reloadJournalOnce();
 });
 
 document.getElementById("openLastReportBtn")?.addEventListener("click", () => openReportPage());
