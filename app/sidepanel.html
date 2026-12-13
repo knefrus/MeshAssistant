@@ -122,6 +122,9 @@
                 <p id="teacherSessionMessage" class="empty-state-desc" role="status" aria-live="polite">
                     Ассистенты появятся после подтверждения авторизации.
                 </p>
+                <button type="button" class="btn btn-primary empty-state-btn" id="checkConnection">Проверить подключение</button>
+                <button type="button" class="btn btn-secondary empty-state-btn" id="restoreConnection" aria-haspopup="dialog">Восстановить подключение</button>
+                <p id="connectionNotice" class="empty-state-desc" role="status"></p>
                 <div id="journalReloadOffer" hidden>
                     <button type="button" class="btn btn-secondary empty-state-btn" id="reloadJournalOnce">Обновить вкладку журнала</button>
                     <p class="empty-state-desc">Перед обновлением сохраните изменения в журнале.</p>
@@ -674,6 +677,16 @@
             </div>
         </div>
         <div id="assistantModalHost" class="assistant-modal-body"></div>
+    </dialog>
+
+    <dialog id="restoreDialog" class="guide-dialog" aria-labelledby="restoreTitle" aria-describedby="restoreWarning">
+        <div class="guide-header"><span class="guide-title" id="restoreTitle">Восстановить подключение?</span></div>
+        <form method="dialog" class="guide-body">
+            <p id="restoreWarning">Будут удалены cookies входа и профиля school.mos.ru в текущем режиме. Это может завершить сеанс журнала во всех его окнах. Активная вкладка обновится. Сохраните изменения перед продолжением.</p>
+            <p>Настройки расширения, избранное и история отчётов сохранятся.</p>
+            <button type="submit" class="btn btn-secondary" value="cancel" autofocus>Отмена</button>
+            <button type="submit" class="btn btn-danger" value="restore">Удалить cookies и обновить</button>
+        </form>
     </dialog>
 
     <dialog id="guideDialog" class="guide-dialog">

@@ -1,0 +1,154 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const app = path.join(__dirname, "../app");
+const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
+
+function harness(incognito = false) {
+    const storeId = incognito ? "1" : "0";
+    const tab = { id: 11, windowId: 7, active: true, incognito, status: "complete", url: "https://school.mos.ru/teacher/journal" };
+    const cookie = (name, domain, extra = {}) => ({ name, domain, storeId, path: "/", value: "private",
+        hostOnly: !domain.startsWith("."), secure: true, httpOnly: true, ...extra });
+    const data = [
+        cookie("aupd_token", "school.mos.ru"), cookie("aid", ".school.mos.ru", { path: "/teacher" }),
+        cookie("aupd_token", ".mos.ru"), cookie("theme", "school.mos.ru"),
+        cookie("profile_id", "other.mos.ru"), cookie("aid", "school.mos.ru", { partitionKey: {} }),
+        cookie("aid", "school.mos.ru", { storeId: incognito ? "0" : "1" })
+    ];
+    const writes = [], reloads = [], checks = [], nodes = {};
+    const node = id => nodes[id] ??= {
+        addEventListener(type, cb) { this[type] = cb; },
+        showModal() { this.open = true; },
+        finish(value) { this.returnValue = value; this.open = false; this.close(); }
+    };
+    const chrome = {
+        runtime: { getManifest: () => ({ incognito: "split" }) },
+        extension: { inIncognitoContext: incognito },
+        tabs: { query: async () => [tab], reload: async id => reloads.push(id) },
+        cookies: {
+            getAllCookieStores: async () => incognito ? [] : [{ id: storeId, tabIds: [11] }],
+            getAll: async q => structuredClone(data.filter(c => c.storeId === (q.storeId ?? storeId))),
+            async set(q) {
+                writes.push(q);
+                assert.equal(q.expirationDate, 1);
+                assert.equal(q.value, "");
+                assert.equal(q.url, "https://school.mos.ru/");
+                assert.equal(q.storeId, incognito ? undefined : storeId);
+                const i = data.findIndex(c => c.storeId === storeId && c.name === q.name && c.path === q.path &&
+                    !c.partitionKey && (c.hostOnly ? q.domain === undefined : q.domain === c.domain));
+                assert.ok(i >= 0);
+                data.splice(i, 1);
+            }
+        }
+    };
+    const env = vm.createContext({ chrome, currentWindowId: 7, currentIsClassJournal: false,
+        document: { getElementById: node }, requestTeacherSession: async opts => checks.push(opts) });
+    vm.runInContext(fs.readFileSync(path.join(app, "js/subject-context.js"), "utf8"), env);
+    const start = source.indexOf("const checkConnectionBtn =");
+    assert.ok(start >= 0);
+    vm.runInContext(source.slice(start, source.indexOf('document.getElementById("openLastReportBtn")', start)), env);
+    return { chrome, tab, data, writes, reloads, checks, nodes,
+        async recover(confirm = true, change = () => {}) {
+            const pending = nodes.restoreConnection.click({ isTrusted: true });
+            await new Promise(resolve => setImmediate(resolve));
+            if (nodes.restoreDialog.open) {
+                change();
+                nodes.restoreDialog.finish(confirm ? "restore" : "cancel");
+            }
+            await pending;
+        }
+    };
+}
+
+test("MA-AUTH-001 check, cancellation and synthetic click never modify cookies", async () => {
+    const h = harness();
+    await h.nodes.checkConnection.click();
+    assert.equal(h.checks.length, 1);
+    await h.nodes.restoreConnection.click({ isTrusted: false });
+    await h.recover(false);
+    assert.deepEqual(h.writes, []);
+    assert.deepEqual(h.reloads, []);
+});
+
+for (const mode of [false, true]) {
+    test("MA-AUTH-001 confirmed cleanup isolates domain, path, partitions and store, private=" + mode, async () => {
+        const h = harness(mode);
+        const keep = h.data.slice(2);
+        await h.recover();
+        assert.equal(h.writes.length, 2);
+        assert.deepEqual(h.data, keep);
+        assert.deepEqual(h.reloads, [11]);
+    });
+}
+
+test("MA-AUTH-001 rejects ambiguous store, changed tab, mode or session, and no eligible cookies", async () => {
+    for (const change of [
+        h => { h.chrome.cookies.getAllCookieStores = async () => []; },
+        h => { h.chrome.cookies.getAllCookieStores = async () => [{ id: "0", tabIds: [11] }, { id: "1", tabIds: [11] }]; },
+        h => { h.tab.id++; }, h => { h.tab.incognito = true; },
+        h => { h.tab.url = "https://other.mos.ru/"; },
+        h => { h.data[0].value = "changed"; },
+        h => { h.data.splice(0, 2); }
+    ]) {
+        const h = harness();
+        await h.recover(true, () => change(h));
+        assert.deepEqual(h.writes, []);
+        assert.deepEqual(h.reloads, []);
+    }
+});
+
+test("MA-AUTH-001 incomplete expiry never signals success or reloads", async () => {
+    const h = harness();
+    h.chrome.cookies.set = async () => {};
+    await h.recover();
+    assert.deepEqual(h.reloads, []);
+    assert.doesNotMatch(h.nodes.connectionNotice.textContent, /private|успешно/);
+});
+
+test("MA-AUTH-001 removing the final journal cookie still reloads exactly once", async () => {
+    for (const mode of [true, false]) {
+        const h = harness(mode);
+        h.data.splice(1);
+        await h.recover();
+        assert.equal(h.data.length, 0);
+        assert.deepEqual(h.reloads, [11]);
+    }
+});
+
+test("MA-AUTH-001 unrelated cookies alone never cause a write or reload", async () => {
+    const h = harness();
+    h.data.splice(0, 2);
+    await h.recover();
+    assert.equal(h.writes.length, 0);
+    assert.deepEqual(h.reloads, []);
+    assert.match(h.nodes.connectionNotice.textContent, /Нет отдельных/);
+});
+
+test("MA-AUTH-001 wrong store response, foreign tab and unfinished load cannot reach confirmation", async () => {
+    for (const change of [
+        h => { h.chrome.cookies.getAll = async () => [{ ...h.data[0], storeId: "other" }]; },
+        h => { h.tab.windowId = 8; },
+        h => { h.tab.active = false; },
+        h => { h.tab.status = "loading"; },
+        h => { h.tab.url = "https://school.mos.ru.example.org/teacher/journal"; }
+    ]) {
+        const h = harness();
+        change(h);
+        await h.recover();
+        assert.equal(h.nodes.restoreDialog.open, undefined);
+        assert.equal(h.writes.length, 0);
+        assert.deepEqual(h.reloads, []);
+    }
+});
+
+test("MA-AUTH-001 navigation during cleanup stops the remaining writes and reload", async () => {
+    const h = harness();
+    const set = h.chrome.cookies.set;
+    h.chrome.cookies.set = async q => { await set(q); h.tab.id++; };
+    await h.recover();
+    assert.equal(h.writes.length, 1);
+    assert.deepEqual(h.reloads, []);
+    assert.match(h.nodes.connectionNotice.textContent, /прервано/);
+});
