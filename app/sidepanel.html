@@ -122,36 +122,28 @@
                 <p id="teacherSessionMessage" class="empty-state-desc" role="status" aria-live="polite">
                     Ассистенты появятся после подтверждения авторизации.
                 </p>
-                <button type="button" class="btn btn-primary empty-state-btn" id="checkConnection">Проверить подключение</button>
-                <button type="button" class="btn btn-secondary empty-state-btn" id="restoreConnection" aria-haspopup="dialog">Восстановить подключение</button>
-                <p id="connectionNotice" class="empty-state-desc" role="status"></p>
-                <details id="sessionDiagnostic" hidden>
-                    <summary>Диагностика подключения</summary>
-                    <div class="empty-state-desc" id="sessionDiagnosticText"></div>
-                </details>
-                <div id="reloginHint" class="empty-state-btn" hidden>
-                    <strong>Добро пожаловать!</strong>
-                    <p class="empty-state-desc">Чтобы подключить ассистентов, сохраните изменения в журнале, нажмите «Выйти» в меню МЭШ и войдите снова. Затем откройте раздел «Учитель».</p>
+                <div id="logoutAction" hidden>
+                    <button type="button" class="btn btn-secondary empty-state-btn" id="journalLogout" aria-haspopup="dialog">Выйти из МЭШ</button>
+                    <p id="logoutNotice" class="empty-state-desc" role="status"></p>
                 </div>
-                <button type="button" class="btn btn-secondary empty-state-btn" data-open-guide>
-                    Путеводитель по ассистентам
-                </button>
             </div>
 
-            <div class="section-label">Полезные ссылки</div>
-            <div class="links-list">
-                <button class="link-btn kgc-nav-trigger" data-url="https://school.mos.ru">
-                    <span>
-                        <span class="link-title">Электронный журнал МЭШ</span>
-                    </span>
-                    <span class="link-arrow"><svg class="kgc-nav-arrow" aria-hidden="true" focusable="false"><use href="#kgc-nav-arrow"></use></svg></span>
-                </button>
-                <button class="link-btn kgc-nav-trigger" data-url="https://uchebnik.mos.ru/">
-                    <span>
-                        <span class="link-title">Библиотека МЭШ</span>
-                    </span>
-                    <span class="link-arrow"><svg class="kgc-nav-arrow" aria-hidden="true" focusable="false"><use href="#kgc-nav-arrow"></use></svg></span>
-                </button>
+            <div id="journalLinks">
+                <div class="section-label">Полезные ссылки</div>
+                <div class="links-list">
+                    <button class="link-btn kgc-nav-trigger" data-url="https://school.mos.ru">
+                        <span>
+                            <span class="link-title">Электронный журнал МЭШ</span>
+                        </span>
+                        <span class="link-arrow"><svg class="kgc-nav-arrow" aria-hidden="true" focusable="false"><use href="#kgc-nav-arrow"></use></svg></span>
+                    </button>
+                    <button class="link-btn kgc-nav-trigger" data-url="https://uchebnik.mos.ru/">
+                        <span>
+                            <span class="link-title">Библиотека МЭШ</span>
+                        </span>
+                        <span class="link-arrow"><svg class="kgc-nav-arrow" aria-hidden="true" focusable="false"><use href="#kgc-nav-arrow"></use></svg></span>
+                    </button>
+                </div>
             </div>
         </div>
 
@@ -679,13 +671,12 @@
         <div id="assistantModalHost" class="assistant-modal-body"></div>
     </dialog>
 
-    <dialog id="restoreDialog" class="guide-dialog" aria-labelledby="restoreTitle" aria-describedby="restoreWarning">
-        <div class="guide-header"><span class="guide-title" id="restoreTitle">Восстановить подключение?</span></div>
+    <dialog id="logoutDialog" class="guide-dialog" aria-labelledby="logoutTitle" aria-describedby="logoutWarning">
+        <div class="guide-header"><span class="guide-title" id="logoutTitle">Выйти из МЭШ?</span></div>
         <form method="dialog" class="guide-body">
-            <p id="restoreWarning">Расширение удалит общую cookie авторизации aupd_token домена mos.ru в текущем профиле и режиме Chrome. Может потребоваться повторный вход в журнал и связанные сервисы mos.ru во всех окнах этого режима.</p>
-            <p>Сохраните изменения. После удаления обновите вкладку журнала вручную. Остальные cookies, настройки расширения, избранное и история отчётов сохранятся.</p>
+            <p id="logoutWarning">Сохраните изменения перед выходом. Вам потребуется снова войти в МЭШ. Возможен выход из связанных сервисов mos.ru во всех окнах этого профиля в текущем режиме Chrome.</p>
             <button type="submit" class="btn btn-secondary" value="cancel" autofocus>Отмена</button>
-            <button type="submit" class="btn btn-danger" value="restore">Удалить aupd_token</button>
+            <button type="submit" class="btn btn-danger" value="logout">Выйти из МЭШ</button>
         </form>
     </dialog>
 

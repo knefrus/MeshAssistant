@@ -447,7 +447,7 @@ test("MA-AUTH-001 panel stops after two retries, explains year conflict and igno
     assert.equal(requests, 4);
 });
 
-test("MA-AUTH-001 diagnostic text stays local and is cleared on recovery", async () => {
+test("MA-AUTH-001 logout replaces diagnostic controls only for missing year", async () => {
     const h = harness();
     h.env.chrome.cookies.getAll = async () => Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: "1" }));
     h.state.response = { status: 503, ok: false };
@@ -463,21 +463,17 @@ test("MA-AUTH-001 diagnostic text stays local and is cleared on recovery", async
     vm.runInContext(source.slice(source.indexOf("function isSchoolMosUrl("),
         source.indexOf("async function requestTeacherSession(")), env);
     env.applyPageAssistantsState(await panelState(h));
-    assert.equal(nodes.reloginHint.hidden, true);
+    assert.equal(nodes.logoutAction.hidden, true);
     env.applyPageAssistantsState({ state: "year_missing" });
-    assert.equal(nodes.reloginHint.hidden, false);
+    assert.equal(nodes.logoutAction.hidden, false);
+    assert.equal(nodes.journalLinks.hidden, true);
+    assert.match(nodes.teacherSessionMessage.textContent, /выйдите из профиля МЭШ и войдите снова/);
     env.applyPageAssistantsState({ state: "missing" });
-    assert.equal(nodes.reloginHint.hidden, true);
-    env.applyPageAssistantsState(await panelState(h));
-    assert.equal(nodes.sessionDiagnostic.hidden, false);
-    assert.match(nodes.sessionDiagnosticText.textContent, /HTTP: 503/);
-    assert.match(nodes.sessionDiagnosticText.textContent, /Основное чтение · aupd_token, profile_id, aid/);
-    assert.match(nodes.sessionDiagnosticText.textContent, /Повторное чтение cookies/);
-    assert.doesNotMatch(nodes.sessionDiagnosticText.textContent, /synthetic-token|901|82|9:9/);
+    assert.equal(nodes.journalLinks.hidden, false);
+    assert.equal(nodes.logoutAction.hidden, true);
     delete h.state.response;
     env.applyPageAssistantsState(await panelState(h));
-    assert.equal(nodes.sessionDiagnostic.hidden, true);
-    assert.equal(nodes.sessionDiagnosticText.textContent, "");
+    assert.equal(nodes.logoutAction.hidden, true);
 });
 
 test("MA-AUTH-001 year refusal remains visible during retries and page notifications", async () => {

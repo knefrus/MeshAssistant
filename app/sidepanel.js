@@ -414,28 +414,7 @@ function isSchoolMosUrl(url = "") {
 let teacherSessionRequest = 0;
 let hasAuthorizedTeacherSession = false;
 
-function formatSessionDiagnostic({ stage, code, store, http, cookies, year, readNames, cookieScopes }) {
-    const lines = [stage + " · " + code, "Cookie Store: " + store, "HTTP: " + (http ?? "нет ответа")];
-    if (year) lines.push("aid: " + (year === "invalid" ? "неверный формат" : "нет доступного значения"));
-    if (readNames) lines.push("Основное чтение · " + (readNames.join(", ") || "нет доступных значений"));
-    if (cookieScopes) {
-        const names = scope => Object.keys(cookieScopes).filter(name => cookieScopes[name] === scope).join(", ");
-        lines.push("Журнал school.mos.ru · " + (names("journal") || "нет"),
-            "Общие .mos.ru · " + (names("shared") || "нет"));
-        if (names("unknown")) lines.push("Домен не подтверждён · " + names("unknown"));
-    }
-    if (!cookies) return [...lines, "Снимок cookies недоступен"].join("\n");
-    lines.push("Повторное чтение cookies");
-    for (const [scope, label] of [["root", "Корень"], ["page", "Страница"]]) {
-        const flags = cookies[scope];
-        const names = key => Object.keys(flags).filter(name => flags[name][key]).join(", ") || "нет";
-        lines.push(label + " · есть: " + names("present"), "Конфликт: " + names("conflict"),
-            "Разные домены: " + names("multipleDomains"), "Разные пути: " + names("multiplePaths"));
-    }
-    return lines.join("\n");
-}
-
-function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
+function applyPageAssistantsState({ state, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
     const isSchoolMos = state === "authorized" && isSchoolMosUrl(resolvedUrl);
     const lostWorkspace = currentIsClassJournal && !isSchoolMos;
     if (isSchoolMos) hasAuthorizedTeacherSession = true;
@@ -484,15 +463,14 @@ function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", pr
     if (notClassJournalHint) {
         notClassJournalHint.style.display = isSchoolMos ? "none" : "block";
         const status = state === "signed_out" && hasAuthorizedTeacherSession ? "lost" : state;
-        const details = document.getElementById("sessionDiagnostic");
-        details.hidden = !diagnostic;
-        document.getElementById("reloginHint").hidden = state !== "year_missing";
-        document.getElementById("sessionDiagnosticText").textContent = diagnostic ? formatSessionDiagnostic(diagnostic) : "";
+        document.getElementById("logoutAction").hidden = state !== "year_missing";
+        document.getElementById("journalLinks").hidden = state === "year_missing";
+        if (state !== "year_missing") document.getElementById("logoutNotice").textContent = "";
         const copy = {
             loading_journal: ["Журнал загружается", "После загрузки проверим подключение."],
             workspace_missing: ["Откройте рабочую страницу учителя", "На открытой странице МЭШ не удалось распознать журнал."],
             year_mismatch: ["Учебный год не совпадает", "Для страницы журнала и корневого адреса указаны разные учебные годы. Обновите журнал."],
-            year_missing: ["Не подтверждён учебный год", "Журнал открыт, но расширению пока недоступны данные учебного года."],
+            year_missing: ["Добро пожаловать!", "Для корректной работы МЭШ Ассистента выйдите из профиля МЭШ и войдите снова. Затем откройте раздел «Учитель»."],
             store_unverified: ["Не удалось проверить хранилище вкладки", "Дождитесь загрузки журнала и вернитесь в панель."],
             incomplete: ["Не удалось определить профиль", "Откройте рабочую страницу учителя и обновите вкладку."],
             cookie_mismatch: ["Данные сессии различаются", "Данные входа для страницы журнала и корневого адреса не совпадают. Обновите журнал."],
@@ -577,95 +555,52 @@ document.querySelectorAll(".link-btn[data-url]").forEach(btn => {
     });
 });
 
-const checkConnectionBtn = document.getElementById("checkConnection");
-const restoreConnectionBtn = document.getElementById("restoreConnection");
-const restoreDialog = document.getElementById("restoreDialog");
-const connectionNotice = document.getElementById("connectionNotice");
+const logoutButton = document.getElementById("journalLogout");
+const logoutDialog = document.getElementById("logoutDialog");
+const logoutAction = document.getElementById("logoutAction");
+const logoutUrl = "https://login.mos.ru/sps/login/logout?aupd=11&post_logout_redirect_uri=https%3A%2F%2Fschool.mos.ru%2F";
 
-checkConnectionBtn.addEventListener("click", async () => {
-    connectionNotice.textContent = "";
-    checkConnectionBtn.disabled = true;
-    try {
-        await requestTeacherSession({ invalidate: true });
-    } finally {
-        checkConnectionBtn.disabled = false;
-    }
-});
-
-// Only the panel can initiate recovery. Never accept a URL, cookie or store from a message.
-async function journalRecoveryTarget(previousStore) {
+async function activeJournalTab() {
     const mode = chrome.extension.inIncognitoContext;
     if (chrome.runtime.getManifest().incognito !== "split" || typeof mode !== "boolean" ||
         !Number.isInteger(currentWindowId)) return null;
     const tabs = await chrome.tabs.query({ active: true, windowId: currentWindowId });
     const [tab] = tabs;
-    if (tabs.length !== 1 || !Number.isInteger(tab?.id) || !tab.active ||
+    if (tabs.length !== 1 || !Number.isInteger(tab?.id) || !tab.active || tab.pendingUrl ||
         tab.windowId !== currentWindowId || tab.incognito !== mode || tab.status !== "complete" ||
         !MeshSubjectContext.isTeacherWorkspaceUrl(tab.url)) return null;
-
-    const root = "https://school.mos.ru/";
-    const stores = await chrome.cookies.getAllCookieStores();
-    const memberships = stores.filter(store => store.tabIds.includes(tab.id));
-    if (memberships.length > 1 || (!mode && memberships.length !== 1)) return null;
-    // The split private worker may not enumerate its own default store.
-    const token = await chrome.cookies.get({ url: root, name: "aupd_token" });
-    const storeId = token?.storeId ?? previousStore;
-    if (!storeId || (memberships.length && memberships[0].id !== storeId)) return null;
-    const page = await chrome.cookies.get({ url: tab.url, name: "aupd_token", ...(!mode && { storeId }) });
-    if (token || page) {
-        if (![token, page].every(c => c?.name === "aupd_token" && c.storeId === storeId &&
-            c.domain === ".mos.ru" && c.hostOnly === false && c.path === "/" && !c.partitionKey && c.value) ||
-            token.value !== page.value) return null;
-    }
-    const current = await chrome.tabs.get(tab.id);
-    if (!current?.active || current.id !== tab.id || current.windowId !== tab.windowId ||
-        current.incognito !== mode || current.status !== "complete" || current.url !== tab.url) return null;
-    return { id: tab.id, url: tab.url, storeId, mode, token };
+    return tab;
 }
 
-restoreConnectionBtn.addEventListener("click", async event => {
-    if (!event.isTrusted || restoreConnectionBtn.disabled || currentIsClassJournal) return;
-    restoreConnectionBtn.disabled = checkConnectionBtn.disabled = true;
-    connectionNotice.textContent = "";
-    let started = false;
+logoutButton.addEventListener("click", async event => {
+    if (!event.isTrusted || logoutButton.disabled || logoutAction.hidden || currentIsClassJournal) return;
+    logoutButton.disabled = true;
+    const notice = document.getElementById("logoutNotice");
+    notice.textContent = "";
     try {
-        const original = await journalRecoveryTarget();
+        const original = await activeJournalTab();
         if (!original) {
-            connectionNotice.textContent = "Не удалось подтвердить вкладку и общую cookie aupd_token в этом режиме. Данные не изменены.";
+            notice.textContent = "Откройте рабочую страницу учителя в этом окне и дождитесь загрузки.";
             return;
         }
-        if (currentIsClassJournal) return;
-        restoreDialog.returnValue = "";
+        if (logoutAction.hidden || currentIsClassJournal) return;
+        logoutDialog.returnValue = "";
         const confirmed = await new Promise(resolve => {
-            restoreDialog.addEventListener("close", () => resolve(restoreDialog.returnValue === "restore"), { once: true });
-            restoreDialog.showModal();
+            logoutDialog.addEventListener("close", () => resolve(logoutDialog.returnValue === "logout"), { once: true });
+            logoutDialog.showModal();
         });
         if (!confirmed) return;
-
-        const { id, url, storeId, mode, token } = original;
-        const sameContext = live => live?.id === id && live.url === url &&
-            live.mode === mode && live.storeId === storeId;
-        const live = await journalRecoveryTarget();
-        if (currentIsClassJournal || !sameContext(live) || live.token?.value !== token.value) {
-            throw new Error("Session changed");
+        const tab = await activeJournalTab();
+        if (logoutAction.hidden || currentIsClassJournal || tab?.id !== original.id ||
+            tab.windowId !== original.windowId || tab.incognito !== original.incognito || tab.url !== original.url) {
+            notice.textContent = "Вкладка или состояние журнала изменились. Выход отменён.";
+            return;
         }
-
-        // Expire only the confirmed shared cookie, never a same-name journal cookie.
-        started = true;
-        await chrome.cookies.set({
-            url: "https://school.mos.ru/", name: "aupd_token", domain: ".mos.ru", path: "/",
-            value: "", expirationDate: 1, secure: live.token.secure, httpOnly: live.token.httpOnly,
-            ...(!mode && { storeId })
-        });
-        const after = await journalRecoveryTarget(storeId);
-        if (!sameContext(after) || after.token) throw new Error("Removal not verified");
-        connectionNotice.textContent = "Токен авторизации удалён. Перейдите на вкладку журнала и нажмите F5 или кнопку обновления в браузере.";
+        await chrome.tabs.update(tab.id, { url: logoutUrl });
     } catch {
-        connectionNotice.textContent = started
-            ? "Восстановление прервано. Cookie aupd_token могла быть удалена. Проверьте вход в журнал."
-            : "Не удалось подтвердить вкладку и сеанс. Cookies не изменены.";
+        notice.textContent = "Не удалось открыть страницу выхода. Выберите «Выход» в меню профиля МЭШ.";
     } finally {
-        restoreConnectionBtn.disabled = checkConnectionBtn.disabled = false;
+        logoutButton.disabled = false;
     }
 });
 
