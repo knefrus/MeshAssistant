@@ -667,3 +667,23 @@ test("MA-AUTH-001 last journal closes, link or manual reopen waits for complete 
         assert.equal(restored.academicYearId, "83");
     }
 });
+
+test("MA-AUTH-001 primary read separates journal and shared cookie scopes even when enumeration is empty", async () => {
+    for (const incognito of [false, true]) {
+        const h = harness({ incognito });
+        delete h.state.values.aid;
+        h.state.cookieOverride = (q, c) => c && ({ ...c, domain: ({
+            aupd_token: ".mos.ru", profile_id: "school.mos.ru", subsystem_id: ".school.mos.ru",
+            aupd_current_role: "untrusted.invalid"
+        })[q.name] });
+        h.env.chrome.cookies.getAll = async () => [];
+        const result = await panelState(h);
+        assert.equal(result.state, "year_missing");
+        assert.deepEqual({ ...result.diagnostic.cookieScopes }, {
+            aupd_token: "shared", profile_id: "journal", subsystem_id: "journal", aupd_current_role: "unknown"
+        });
+        assert.doesNotMatch(JSON.stringify(result), /synthetic-token|untrusted|mos\.ru|901|9:9/);
+        assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        assert.equal((await h.send({ action: "teacher_session:state", windowId: 7 }, { tab: h.state.tab })).diagnostic, undefined);
+    }
+});

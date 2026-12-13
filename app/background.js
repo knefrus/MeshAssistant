@@ -1814,7 +1814,7 @@ function isSplitPrivateContext() {
     return isSplitSessionMode() && isIncognitoStorageContext();
 }
 
-async function getSmartPickCookie(url, name, storeId) {
+async function getSmartPickCookie(url, name, storeId, scopes) {
     const privateContext = isSplitPrivateContext();
     // In a split private worker the default store is its own cookie store.
     // The expected store ID is used for validation, not explicit routing.
@@ -1822,6 +1822,10 @@ async function getSmartPickCookie(url, name, storeId) {
     if (storeId !== undefined && cookie?.storeId !== storeId) {
         if (privateContext && cookie) throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
         return "";
+    }
+    if (scopes && cookie) {
+        scopes[name] = cookie.domain === ".mos.ru" ? "shared" :
+            ["school.mos.ru", ".school.mos.ru"].includes(cookie.domain) ? "journal" : "unknown";
     }
     try {
         return cookie?.value ? decodeURIComponent(cookie.value) : "";
@@ -2061,7 +2065,9 @@ async function requireRunOwner(owner, runId, windowId, initiating) {
 const schoolCookieNames = ["aupd_token", "profile_id", "aid", "subsystem_id", "aupd_current_role"];
 
 async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS_SCHOOL_ORIGIN, trace) {
-    const values = await Promise.all(schoolCookieNames.map(name => getSmartPickCookie(url, name, storeId)));
+    const scopes = trace?.panel ? {} : undefined;
+    if (scopes) trace.cookieScopes = scopes;
+    const values = await Promise.all(schoolCookieNames.map(name => getSmartPickCookie(url, name, storeId, scopes)));
     if (trace?.panel) trace.readNames = schoolCookieNames.filter((_, index) => Boolean(values[index]));
     const [token, profileId, aid, subsystemId, currentRole] = values;
     let year;
@@ -2841,7 +2847,7 @@ async function readAvailableTeacherContext(windowId, trace) {
         }
         try {
             if (trace) Object.assign(trace, {
-                stage: "tab", store: "unchecked", storeId: undefined, readNames: undefined, http: null, url: tab.url,
+                stage: "tab", store: "unchecked", storeId: undefined, readNames: undefined, cookieScopes: undefined, http: null, url: tab.url,
                 reloadTabId: tab.active && tab.windowId === windowId && tab.status === "complete" ? tab.id : undefined
             });
             const context = await readLessonTabContext(tab, trace);
@@ -2934,7 +2940,7 @@ async function readPanelTeacherSession(windowId, panel = false, needsSessionRefr
             return { state: pageOnly ? "cookie_mismatch" : state,
                 ...(needsSessionRefresh && state === "year_missing" && year === "missing" &&
                     Number.isInteger(trace.reloadTabId) && { reloadTabId: trace.reloadTabId }),
-                diagnostic: { stage, code, store, http, cookies, year, readNames: trace.readNames } };
+                diagnostic: { stage, code, store, http, cookies, year, readNames: trace.readNames, cookieScopes: trace.cookieScopes } };
         }
     }
     if (!Number.isInteger(windowId)) return { state: "missing" };

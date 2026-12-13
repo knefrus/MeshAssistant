@@ -414,10 +414,16 @@ function isSchoolMosUrl(url = "") {
 let teacherSessionRequest = 0;
 let hasAuthorizedTeacherSession = false;
 
-function formatSessionDiagnostic({ stage, code, store, http, cookies, year, readNames }) {
+function formatSessionDiagnostic({ stage, code, store, http, cookies, year, readNames, cookieScopes }) {
     const lines = [stage + " · " + code, "Cookie Store: " + store, "HTTP: " + (http ?? "нет ответа")];
     if (year) lines.push("aid: " + (year === "invalid" ? "неверный формат" : "нет доступного значения"));
     if (readNames) lines.push("Основное чтение · " + (readNames.join(", ") || "нет доступных значений"));
+    if (cookieScopes) {
+        const names = scope => Object.keys(cookieScopes).filter(name => cookieScopes[name] === scope).join(", ");
+        lines.push("Журнал school.mos.ru · " + (names("journal") || "нет"),
+            "Общие .mos.ru · " + (names("shared") || "нет"));
+        if (names("unknown")) lines.push("Домен не подтверждён · " + names("unknown"));
+    }
     if (!cookies) return [...lines, "Снимок cookies недоступен"].join("\n");
     lines.push("Повторное чтение cookies");
     for (const [scope, label] of [["root", "Корень"], ["page", "Страница"]]) {
@@ -655,7 +661,7 @@ restoreConnectionBtn.addEventListener("click", async event => {
             return;
         }
         if (!original.targets.length) {
-            connectionNotice.textContent = "Нет отдельных cookies журнала для удаления. Общие cookies mos.ru сохранены.";
+            connectionNotice.textContent = "Нет отдельных cookies входа для этой страницы. Общие cookies mos.ru и хранилища сайта не изменены.";
             return;
         }
         if (currentIsClassJournal) return;
