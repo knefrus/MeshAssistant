@@ -37,17 +37,22 @@ function harness({ incognito = true, split = true, stores, url = "https://school
         extension: { inIncognitoContext: incognito },
         runtime: {
             getManifest: () => ({ incognito: split ? "split" : "spanning" }),
-            onMessage: { addListener(fn) { messageListener = fn; } }, onInstalled: event, onStartup: event,
+            onMessage: { addListener(fn) { messageListener = fn; } }, onInstalled: { addListener(fn) { state.install = fn; } }, onStartup: { addListener(fn) { state.start = fn; } },
             getURL: f => "chrome-extension://synthetic/" + f,
             sendMessage: async () => ({ ok: true })
         },
+        scripting: { executeScript: async () => { state.injected = true; } },
         storage: { local: workingArea(local), session: area },
         alarms: { create() {}, clear() {}, onAlarm: event },
         tabs: {
-            query: async query => tabs().filter(tab => query.windowId === undefined || query.windowId === tab.windowId)
-                .map(tab => ({ ...tab })),
+            async query(query, callback) {
+                const matches = tabs().filter(tab => query.windowId === undefined || query.windowId === tab.windowId)
+                    .map(tab => ({ ...tab }));
+                callback?.(matches);
+                return matches;
+            },
             get(id, cb) { const tab = tabs().find(value => value.id === id); cb(tab ? { ...tab } : undefined); },
-            onActivated: event, onUpdated: event, onRemoved: event, onAttached: event, onDetached: event
+            onActivated: event, onUpdated: { addListener(fn) { state.update = fn; } }, onRemoved: event, onAttached: event, onDetached: event
         },
         cookies: {
             onChanged: { addListener(fn) { cookieListener = fn; } },
@@ -71,6 +76,7 @@ function harness({ incognito = true, split = true, stores, url = "https://school
             assert.equal(options.credentials, "include");
             assert.equal(options.headers.Authorization, "Bearer synthetic-token");
             state.afterFetch?.();
+            if (state.response) return state.response;
             return { ok: true, status: 200, json: async () => ({ school_integration_id: 711 }) };
         }
     });
@@ -302,4 +308,166 @@ test("delayed tab cleanup cannot copy remaining entries into a replacement sessi
     };
     await assert.rejects(h.env.untrackPendingCloseTab(1), code("PRIVATE_STORAGE_UNAVAILABLE"));
     assert.deepEqual(h.privateData, {});
+});
+
+const panelState = h => h.send({ action: "teacher_session:state", windowId: 7 },
+    { url: h.env.chrome.runtime.getURL("sidepanel.html") });
+
+for (const incognito of [false, true]) {
+    test("MA-AUTH-001 existing session, late year and logout, private=" + incognito, async () => {
+        const h = harness({ incognito });
+        delete h.state.values.aid;
+        const result = await panelState(h);
+        assert.equal(result.state, "year_missing");
+        assert.equal(result.diagnostic.code, "ACADEMIC_YEAR_MISSING");
+        assert.equal(result.diagnostic.http, null);
+        assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        h.change("aid", "82");
+        assert.equal((await panelState(h)).state, "authorized");
+        h.change("aupd_token", "");
+        assert.equal((await panelState(h)).state, "signed_out");
+        h.change("aupd_token", "synthetic-token");
+        assert.equal((await panelState(h)).state, "authorized");
+    });
+}
+
+test("MA-AUTH-001 unverified store and cookie API error do not imply logout", async () => {
+    const h = harness({ incognito: false, stores: [] });
+    const result = await panelState(h);
+    assert.equal(result.state, "store_unverified");
+    assert.equal(result.diagnostic.store, "unverified");
+    h.state.stores = [{ id: "0", tabIds: [11] }];
+    h.env.chrome.cookies.get = (_, cb) => {
+        h.env.chrome.runtime.lastError = { message: "private details" };
+        cb(null);
+        delete h.env.chrome.runtime.lastError;
+    };
+    assert.equal((await panelState(h)).state, "unavailable");
+    assert.equal(h.calls.some(c => c.type === "fetch"), false);
+});
+
+test("MA-AUTH-001 conflicting path cookies are never used as fallback or disclosed", async () => {
+    const h = harness();
+    h.state.cookieOverride = (q, c) => q.name === "aid" && q.url.includes("/teacher") ? { ...c, value: "83" } : c;
+    h.env.chrome.cookies.getAll = async ({ url }) => [
+        ...Object.entries(h.state.values).map(([name, value]) => ({ name, value, domain: ".mos.ru", path: "/" })),
+        ...(url.includes("/teacher") ? [{ name: "aid", value: "83", domain: "school.mos.ru", path: "/teacher" }] : [])
+    ];
+    const result = await panelState(h);
+    assert.equal(result.state, "checking");
+    assert.equal(result.diagnostic.cookies.page.aid.conflict, true);
+    assert.equal(result.diagnostic.cookies.page.aid.multiplePaths, true);
+    assert.equal(result.diagnostic.cookies.page.aid.multipleDomains, true);
+    assert.equal(result.diagnostic.cookies.root.aid.present, true);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-token|901|82|83|9:9|mos.ru|teacher\/journal/);
+    assert.equal(h.calls.some(c => c.type === "fetch"), false);
+    assert.equal((await h.send({ action: "teacher_session:state", windowId: 7 }, { tab: h.state.tab })).diagnostic, undefined);
+});
+
+test("MA-AUTH-001 profile denial, technical failure and invalid payload stay distinct", async () => {
+    const h = harness();
+    for (const [status, state] of [[401, "signed_out"], [403, "denied"], [503, "unavailable"], [200, "invalid_profile"]]) {
+        h.state.response = { status, ok: status === 200, json: async () => ({ secret: "private details" }) };
+        const result = await panelState(h);
+        assert.equal(result.state, state);
+        assert.equal(result.diagnostic.http, status);
+        assert.doesNotMatch(JSON.stringify(result), /secret|private details|synthetic-token|901/);
+    }
+});
+
+test("MA-AUTH-001 existing journal works on install, update and browser startup", async () => {
+    for (const incognito of [false, true]) {
+        for (const reason of ["install", "update", "startup"]) {
+            const h = harness({ incognito });
+            if (reason === "startup") h.state.start();
+            else h.state.install({ reason });
+            assert.equal((await panelState(h)).state, "authorized");
+            if (reason !== "startup") assert.equal(h.state.injected, true);
+            assert.equal(h.calls.filter(c => c.type === "fetch").length, 1);
+        }
+    }
+});
+
+test("MA-AUTH-001 same URL load completion wakes the panel after late store enumeration", async () => {
+    const h = harness({ incognito: false, stores: [] });
+    const notifications = [];
+    h.env.chrome.runtime.sendMessage = async msg => notifications.push(msg);
+    assert.equal((await panelState(h)).state, "store_unverified");
+    h.state.stores = [{ id: "0", tabIds: [11] }];
+    h.state.update(11, { status: "complete" }, h.state.tab);
+    assert.equal(notifications.filter(m => m.type === "mesh_context_changed").length, 1);
+    assert.equal((await panelState(h)).state, "authorized");
+});
+
+test("MA-AUTH-001 token scoped only to the page never authorizes the root API", async () => {
+    const h = harness();
+    delete h.state.values.aupd_token;
+    h.env.chrome.cookies.getAll = async ({ url }) => url.includes("/teacher") ?
+        [{ name: "aupd_token", value: "private details" }] : [];
+    const result = await panelState(h);
+    assert.equal(result.state, "cookie_mismatch");
+    assert.equal(result.diagnostic.cookies.root.aupd_token.present, false);
+    assert.equal(result.diagnostic.cookies.page.aupd_token.present, true);
+    assert.equal(h.calls.some(c => c.type === "fetch"), false);
+});
+
+test("MA-AUTH-001 unsupported school page does not prove logout or expose its URL", async () => {
+    const h = harness({ url: "https://school.mos.ru/unknown?private=123" });
+    const result = await panelState(h);
+    assert.equal(result.state, "workspace_missing");
+    assert.doesNotMatch(JSON.stringify(result), /unknown|private=123/);
+    assert.equal(h.calls.length, 0);
+});
+
+test("MA-AUTH-001 panel stops after two retries, explains year conflict and ignores stale replies", async () => {
+    const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
+    const rendered = [], timers = [];
+    let release, requests = 0;
+    const env = vm.createContext({
+        currentIsClassJournal: false, contextRetryTimer: null, teacherSessionRequest: 0,
+        clearTimeout() {}, setTimeout(fn) { timers.push(fn); },
+        applyPageAssistantsState: state => rendered.push(state.state),
+        async sendMessageToBackground() {
+            if (++requests === 1) return new Promise(resolve => { release = resolve; });
+            return { state: "checking", diagnostic: { stage: "year_mismatch" } };
+        }
+    });
+    const start = source.indexOf("async function requestTeacherSession(");
+    vm.runInContext(source.slice(start, source.indexOf("document.querySelectorAll", start)), env);
+    const stale = env.requestTeacherSession();
+    await env.requestTeacherSession();
+    await timers.shift()();
+    await timers.shift()();
+    release({ state: "authorized" });
+    await stale;
+    assert.equal(rendered.at(-1), "year_mismatch");
+    assert.equal(rendered.includes("authorized"), false);
+    assert.equal(timers.length, 0);
+    assert.equal(requests, 4);
+});
+
+test("MA-AUTH-001 diagnostic text stays local and is cleared on recovery", async () => {
+    const h = harness();
+    h.env.chrome.cookies.getAll = async () => Object.entries(h.state.values).map(([name, value]) => ({ name, value }));
+    h.state.response = { status: 503, ok: false };
+    const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
+    const nodes = {};
+    const env = vm.createContext({
+        document: { getElementById: id => nodes[id] ??= { style: {} } },
+        window: {}, currentIsClassJournal: false, journalWindowId: null,
+        assistantsAccordion: null, assistantsSectionLabel: null, homeroomAccordion: null, homeroomSectionLabel: null,
+        notClassJournalHint: { style: {} }, skillsCard: null, skillsClassesLoaded: true,
+        sortAccordionAlphabetically() {}, isTaskRunning: false
+    });
+    vm.runInContext(source.slice(source.indexOf("function isSchoolMosUrl("),
+        source.indexOf("async function requestTeacherSession(")), env);
+    env.applyPageAssistantsState(await panelState(h));
+    assert.equal(nodes.sessionDiagnostic.hidden, false);
+    assert.match(nodes.sessionDiagnosticText.textContent, /HTTP: 503/);
+    assert.match(nodes.sessionDiagnosticText.textContent, /profile_id, aid/);
+    assert.doesNotMatch(nodes.sessionDiagnosticText.textContent, /synthetic-token|901|82|9:9/);
+    delete h.state.response;
+    env.applyPageAssistantsState(await panelState(h));
+    assert.equal(nodes.sessionDiagnostic.hidden, true);
+    assert.equal(nodes.sessionDiagnosticText.textContent, "");
 });

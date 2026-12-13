@@ -414,7 +414,19 @@ function isSchoolMosUrl(url = "") {
 let teacherSessionRequest = 0;
 let hasAuthorizedTeacherSession = false;
 
-function applyPageAssistantsState({ state, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
+function formatSessionDiagnostic({ stage, code, store, http, cookies }) {
+    const lines = [stage + " · " + code, "Cookie Store: " + store, "HTTP: " + (http ?? "нет ответа")];
+    if (!cookies) lines.push("Сведения о cookies недоступны");
+    else for (const [scope, label] of [["root", "Корень"], ["page", "Страница"]]) {
+        const flags = cookies[scope];
+        const names = key => Object.keys(flags).filter(name => flags[name][key]).join(", ") || "нет";
+        lines.push(label + " · есть: " + names("present"), "Конфликт: " + names("conflict"),
+            "Разные домены: " + names("multipleDomains"), "Разные пути: " + names("multiplePaths"));
+    }
+    return lines.join("\n");
+}
+
+function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
     const isSchoolMos = state === "authorized" && isSchoolMosUrl(resolvedUrl);
     const lostWorkspace = currentIsClassJournal && !isSchoolMos;
     if (isSchoolMos) hasAuthorizedTeacherSession = true;
@@ -456,7 +468,6 @@ function applyPageAssistantsState({ state, url: resolvedUrl = "", profileId = nu
         }
     }
 
-    // Все ассистенты доступны на любой странице school.mos.ru
     if (skillsCard) {
         skillsCard.element.style.display = isSchoolMos ? "" : "none";
     }
@@ -464,7 +475,19 @@ function applyPageAssistantsState({ state, url: resolvedUrl = "", profileId = nu
     if (notClassJournalHint) {
         notClassJournalHint.style.display = isSchoolMos ? "none" : "block";
         const status = state === "signed_out" && hasAuthorizedTeacherSession ? "lost" : state;
+        const details = document.getElementById("sessionDiagnostic");
+        details.hidden = !diagnostic;
+        document.getElementById("sessionDiagnosticText").textContent = diagnostic ? formatSessionDiagnostic(diagnostic) : "";
         const copy = {
+            workspace_missing: ["Откройте рабочую страницу учителя", "На открытой странице МЭШ не удалось распознать журнал."],
+            year_mismatch: ["Учебный год не совпадает", "Для страницы журнала и корневого адреса указаны разные учебные годы. Обновите журнал."],
+            year_missing: ["Не подтверждён учебный год", "Выберите учебный год в журнале и обновите вкладку."],
+            store_unverified: ["Не удалось проверить хранилище вкладки", "Дождитесь загрузки журнала и вернитесь в панель."],
+            incomplete: ["Не удалось определить профиль", "Откройте рабочую страницу учителя и обновите вкладку."],
+            cookie_mismatch: ["Данные сессии различаются", "Данные входа для страницы журнала и корневого адреса не совпадают. Обновите журнал."],
+            changed: ["Контекст журнала изменился", "Проверьте выбранный профиль и обновите журнал."],
+            denied: ["Нет доступа к профилю учителя", "Проверьте выбранную роль в журнале."],
+            invalid_profile: ["Не подтверждена школа", "Ответ сервера не позволяет проверить профиль учителя."],
             missing: ["Откройте электронный журнал МЭШ", "Ассистенты появятся после подключения журнала."],
             signed_out: ["Авторизуйтесь в журнале МЭШ", "Войдите в профиль учителя. Ассистенты откроются автоматически."],
             checking: ["Проверяем подключение к МЭШ", "Ассистенты появятся после подтверждения авторизации."],
@@ -512,8 +535,13 @@ async function requestTeacherSession({ invalidate = false, retries = 2 } = {}) {
     const result = await sendMessageToBackground({ action: "teacher_session:state" })
         .catch(() => ({ state: "unavailable" }));
     if (request !== teacherSessionRequest) return;
+    const retry = retries > 0 && ["checking", "unavailable", "store_unverified", "year_missing", "incomplete"].includes(result?.state);
+    if (!retry && result?.state === "checking") {
+        const stage = result.diagnostic?.stage;
+        result.state = ["year_mismatch", "cookie_mismatch"].includes(stage) ? stage : "changed";
+    }
     applyPageAssistantsState(result || { state: "unavailable" });
-    if (retries > 0 && ["checking", "unavailable"].includes(result?.state)) {
+    if (retry) {
         contextRetryTimer = setTimeout(() => requestTeacherSession({ retries: retries - 1 }), 450);
     }
 }
