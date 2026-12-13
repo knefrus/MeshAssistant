@@ -47,12 +47,13 @@ function harness({ incognito = true, split = true, stores, url = "https://school
         tabs: {
             async query(query, callback) {
                 const matches = tabs().filter(tab => query.windowId === undefined || query.windowId === tab.windowId)
+                    .filter(tab => !query.url || tab.url.startsWith("https://school.mos.ru/"))
                     .map(tab => ({ ...tab }));
                 callback?.(matches);
                 return matches;
             },
             get(id, cb) { const tab = tabs().find(value => value.id === id); cb(tab ? { ...tab } : undefined); },
-            onActivated: event, onUpdated: { addListener(fn) { state.update = fn; } }, onRemoved: event, onAttached: event, onDetached: event
+            onActivated: event, onUpdated: { addListener(fn) { state.update = fn; } }, onRemoved: { addListener(fn) { state.remove = fn; } }, onAttached: event, onDetached: event
         },
         cookies: {
             onChanged: { addListener(fn) { cookieListener = fn; } },
@@ -350,8 +351,8 @@ test("MA-AUTH-001 conflicting path cookies are never used as fallback or disclos
     const h = harness();
     h.state.cookieOverride = (q, c) => q.name === "aid" && q.url.includes("/teacher") ? { ...c, value: "83" } : c;
     h.env.chrome.cookies.getAll = async ({ url }) => [
-        ...Object.entries(h.state.values).map(([name, value]) => ({ name, value, domain: ".mos.ru", path: "/" })),
-        ...(url.includes("/teacher") ? [{ name: "aid", value: "83", domain: "school.mos.ru", path: "/teacher" }] : [])
+        ...Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: "1", domain: ".mos.ru", path: "/" })),
+        ...(url.includes("/teacher") ? [{ name: "aid", value: "83", storeId: "1", domain: "school.mos.ru", path: "/teacher" }] : [])
     ];
     const result = await panelState(h);
     assert.equal(result.state, "checking");
@@ -448,7 +449,7 @@ test("MA-AUTH-001 panel stops after two retries, explains year conflict and igno
 
 test("MA-AUTH-001 diagnostic text stays local and is cleared on recovery", async () => {
     const h = harness();
-    h.env.chrome.cookies.getAll = async () => Object.entries(h.state.values).map(([name, value]) => ({ name, value }));
+    h.env.chrome.cookies.getAll = async () => Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: "1" }));
     h.state.response = { status: 503, ok: false };
     const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
     const nodes = {};
@@ -464,7 +465,8 @@ test("MA-AUTH-001 diagnostic text stays local and is cleared on recovery", async
     env.applyPageAssistantsState(await panelState(h));
     assert.equal(nodes.sessionDiagnostic.hidden, false);
     assert.match(nodes.sessionDiagnosticText.textContent, /HTTP: 503/);
-    assert.match(nodes.sessionDiagnosticText.textContent, /profile_id, aid/);
+    assert.match(nodes.sessionDiagnosticText.textContent, /Основное чтение · aupd_token, profile_id, aid/);
+    assert.match(nodes.sessionDiagnosticText.textContent, /Повторное чтение cookies/);
     assert.doesNotMatch(nodes.sessionDiagnosticText.textContent, /synthetic-token|901|82|9:9/);
     delete h.state.response;
     env.applyPageAssistantsState(await panelState(h));
@@ -582,4 +584,86 @@ test("MA-AUTH-001 journal link rechecks even when the target is already active",
     assert.deepEqual(activations, [11]);
     assert.equal(notifications.filter(m => m.type === "mesh_context_changed" && m.windowId === 7).length, 1);
     assert.equal(h.calls.length, 0);
+});
+
+test("MA-AUTH-001 diagnostic enumeration follows the verified route at both URLs", async () => {
+    for (const incognito of [false, true]) {
+        const h = harness({ incognito });
+        delete h.state.values.aid;
+        const queries = [];
+        h.env.chrome.cookies.getAll = async query => {
+            queries.push(query);
+            if (incognito ? "storeId" in query : query.storeId !== "0") return [];
+            return Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: incognito ? "1" : "0" }));
+        };
+        const { diagnostic } = await panelState(h);
+        assert.equal(diagnostic.code, "ACADEMIC_YEAR_MISSING");
+        assert.deepEqual(queries.map(q => q.url), ["https://school.mos.ru", h.state.tab.url]);
+        for (const scope of ["root", "page"]) {
+            assert.equal(diagnostic.cookies[scope].aupd_token.present, true);
+            assert.equal(diagnostic.cookies[scope].aid.present, false);
+        }
+        assert.equal(queries.every(q => incognito ? !("storeId" in q) : q.storeId === "0"), true);
+        assert.doesNotMatch(JSON.stringify(diagnostic), /storeId|synthetic-token|901/);
+    }
+});
+
+test("MA-AUTH-001 a later empty enumeration cannot erase the primary lookup evidence", async () => {
+    const h = harness({ incognito: false });
+    delete h.state.values.aid;
+    h.env.chrome.cookies.getAll = async () => [];
+    const result = await panelState(h);
+    assert.equal(result.state, "year_missing");
+    assert.equal(result.diagnostic.cookies.root.aupd_token.present, false);
+    assert.deepEqual(Array.from(result.diagnostic.readNames), ["aupd_token", "profile_id", "subsystem_id", "aupd_current_role"]);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-token|901|9:9/);
+});
+
+test("MA-AUTH-001 a foreign diagnostic store cannot supply flags in either mode", async () => {
+    for (const incognito of [false, true]) {
+        const h = harness({ incognito });
+        delete h.state.values.aid;
+        h.env.chrome.cookies.getAll = async () => [{ name: "aid", value: "private", storeId: incognito ? "0" : "1" }];
+        const result = await panelState(h);
+        assert.equal(result.state, "year_missing");
+        assert.equal(result.diagnostic.cookies, null);
+    }
+});
+
+test("MA-AUTH-001 last journal closes, link or manual reopen waits for complete and uses fresh context", async () => {
+    for (const incognito of [false, true]) for (const link of [false, true]) {
+        const h = harness({ incognito });
+        const sender = { url: h.env.chrome.runtime.getURL("sidepanel.html") };
+        const ask = () => h.send({ action: "teacher_session:state", windowId: 7, needsSessionRefresh: true }, sender);
+        const notifications = [];
+        h.env.chrome.runtime.sendMessage = async msg => notifications.push(msg);
+        const old = h.state.tab;
+        old.status = "complete";
+        assert.equal((await ask()).state, "authorized");
+        h.state.tab = { ...old, id: 21, url: "chrome://newtab/" };
+        h.state.stores = [{ id: incognito ? "1" : "0", tabIds: [21] }];
+        h.state.remove(old.id, { windowId: 7 });
+        assert.equal((await ask()).state, "missing");
+        const create = async ({ url, windowId }) => {
+            h.state.secondTab = { ...old, id: 22, windowId, url, status: "loading" };
+            h.state.stores[0].tabIds.push(22);
+        };
+        h.env.chrome.tabs.create = create;
+        if (link) {
+            h.send({ action: "open_url", windowId: 7, url: "https://school.mos.ru", needsSessionRefresh: true }, sender);
+            await new Promise(resolve => setImmediate(resolve));
+        } else await create({ url: old.url, windowId: 7 });
+        const tab = h.state.secondTab;
+        tab.url = old.url;
+        h.state.update(tab.id, { url: tab.url }, tab);
+        assert.equal((await ask()).state, "loading_journal");
+        notifications.length = 0;
+        h.state.values.aid = "83";
+        tab.status = "complete";
+        h.state.update(tab.id, { status: "complete" }, tab);
+        assert.ok(notifications.some(m => m.type === "mesh_context_changed"));
+        const restored = await ask();
+        assert.equal(restored.state, "authorized");
+        assert.equal(restored.academicYearId, "83");
+    }
 });

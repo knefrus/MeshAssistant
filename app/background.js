@@ -1880,12 +1880,12 @@ async function readLessonTabContext(tab, trace) {
     }
 
     if (trace) Object.assign(trace, {
-        store: memberships.length ? "verified" : "private_default", stage: "root"
+        store: memberships.length ? "verified" : "private_default", storeId, stage: "root"
     });
-    const headers = await getSmartPickSchoolHeaders(false, storeId);
+    const headers = await getSmartPickSchoolHeaders(false, storeId, MOS_SCHOOL_ORIGIN, trace);
     if (trace) trace.stage = "page";
     const documentHeaders = tab.url === MOS_SCHOOL_ORIGIN || tab.url === MOS_SCHOOL_ORIGIN + "/"
-        ? headers : await getSmartPickSchoolHeaders(false, storeId, tab.url);
+        ? headers : await getSmartPickSchoolHeaders(false, storeId, tab.url, trace);
     if (trace && headers.aid !== documentHeaders.aid) trace.stage = "year_mismatch";
     else if (trace && Object.keys(headers).some(key => headers[key] !== documentHeaders[key])) {
         trace.stage = "cookie_mismatch";
@@ -2058,14 +2058,12 @@ async function requireRunOwner(owner, runId, windowId, initiating) {
     return current;
 }
 
-async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS_SCHOOL_ORIGIN) {
-    const [token, profileId, aid, subsystemId, currentRole] = await Promise.all([
-        getSmartPickCookie(url, "aupd_token", storeId),
-        getSmartPickCookie(url, "profile_id", storeId),
-        getSmartPickCookie(url, "aid", storeId),
-        getSmartPickCookie(url, "subsystem_id", storeId),
-        getSmartPickCookie(url, "aupd_current_role", storeId)
-    ]);
+const schoolCookieNames = ["aupd_token", "profile_id", "aid", "subsystem_id", "aupd_current_role"];
+
+async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS_SCHOOL_ORIGIN, trace) {
+    const values = await Promise.all(schoolCookieNames.map(name => getSmartPickCookie(url, name, storeId)));
+    if (trace?.panel) trace.readNames = schoolCookieNames.filter((_, index) => Boolean(values[index]));
+    const [token, profileId, aid, subsystemId, currentRole] = values;
     let year;
     try {
         year = globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: aid });
@@ -2843,7 +2841,7 @@ async function readAvailableTeacherContext(windowId, trace) {
         }
         try {
             if (trace) Object.assign(trace, {
-                stage: "tab", store: "unchecked", http: null, url: tab.url,
+                stage: "tab", store: "unchecked", storeId: undefined, readNames: undefined, http: null, url: tab.url,
                 reloadTabId: tab.active && tab.windowId === windowId && tab.status === "complete" ? tab.id : undefined
             });
             const context = await readLessonTabContext(tab, trace);
@@ -2877,12 +2875,16 @@ async function readAvailableTeacherContext(windowId, trace) {
 }
 
 // Only return fixed names and flags. Cookie values, URLs and store IDs stay in the worker.
-async function describeSessionCookies(url) {
+async function describeSessionCookies(url, storeId) {
     if (!url || !chrome.cookies?.getAll) return null;
     async function describe(target) {
-        const cookies = await chrome.cookies.getAll({ url: target });
+        // Match getSmartPickCookie: split private workers use their default store.
+        const query = { url: target };
+        if (storeId !== undefined && !isSplitPrivateContext()) query.storeId = storeId;
+        const cookies = await chrome.cookies.getAll(query);
+        if (storeId !== undefined && cookies.some(cookie => cookie.storeId !== storeId)) return null;
         const flags = {};
-        for (const name of ["aupd_token", "profile_id", "aid", "subsystem_id", "aupd_current_role"]) {
+        for (const name of schoolCookieNames) {
             const matches = cookies.filter(cookie => cookie.name === name);
             flags[name] = {
                 present: matches.some(cookie => Boolean(cookie.value)),
@@ -2894,7 +2896,9 @@ async function describeSessionCookies(url) {
         return flags;
     }
     try {
-        return { root: await describe(MOS_SCHOOL_ORIGIN), page: await describe(url) };
+        const root = await describe(MOS_SCHOOL_ORIGIN);
+        const page = await describe(url);
+        return root && page ? { root, page } : null;
     } catch { return null; }
 }
 
@@ -2923,12 +2927,14 @@ async function readPanelTeacherSession(windowId, panel = false, needsSessionRefr
             const year = code === "ACADEMIC_YEAR_MISSING" && ["missing", "invalid"].includes(error.year)
                 ? error.year : undefined;
             if (!panel) return { state };
-            const cookies = await describeSessionCookies(url);
+            // Before a token is available only the default-store lookup is meaningful.
+            const cookies = trace.storeId !== undefined || stage === "token"
+                ? await describeSessionCookies(url, trace.storeId) : null;
             const pageOnly = stage === "token" && !cookies?.root.aupd_token.present && cookies?.page.aupd_token.present;
             return { state: pageOnly ? "cookie_mismatch" : state,
                 ...(needsSessionRefresh && state === "year_missing" && year === "missing" &&
                     Number.isInteger(trace.reloadTabId) && { reloadTabId: trace.reloadTabId }),
-                diagnostic: { stage, code, store, http, cookies, year } };
+                diagnostic: { stage, code, store, http, cookies, year, readNames: trace.readNames } };
         }
     }
     if (!Number.isInteger(windowId)) return { state: "missing" };

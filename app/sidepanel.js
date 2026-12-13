@@ -414,11 +414,13 @@ function isSchoolMosUrl(url = "") {
 let teacherSessionRequest = 0;
 let hasAuthorizedTeacherSession = false;
 
-function formatSessionDiagnostic({ stage, code, store, http, cookies, year }) {
+function formatSessionDiagnostic({ stage, code, store, http, cookies, year, readNames }) {
     const lines = [stage + " · " + code, "Cookie Store: " + store, "HTTP: " + (http ?? "нет ответа")];
     if (year) lines.push("aid: " + (year === "invalid" ? "неверный формат" : "нет доступного значения"));
-    if (!cookies) lines.push("Сведения о cookies недоступны");
-    else for (const [scope, label] of [["root", "Корень"], ["page", "Страница"]]) {
+    if (readNames) lines.push("Основное чтение · " + (readNames.join(", ") || "нет доступных значений"));
+    if (!cookies) return [...lines, "Снимок cookies недоступен"].join("\n");
+    lines.push("Повторное чтение cookies");
+    for (const [scope, label] of [["root", "Корень"], ["page", "Страница"]]) {
         const flags = cookies[scope];
         const names = key => Object.keys(flags).filter(name => flags[name][key]).join(", ") || "нет";
         lines.push(label + " · есть: " + names("present"), "Конфликт: " + names("conflict"),
