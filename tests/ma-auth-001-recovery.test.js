@@ -50,7 +50,7 @@ test("MA-AUTH-001 single action and NexusUI warning, no direct cookie or network
     assert.match(card, /id="journalLogout"/);
     assert.doesNotMatch(source, /Перед нажатием кнопки откройте меню/);
     assert.match(html, /<dialog id="logoutDialog"[\s\S]*снова войти в МЭШ[\s\S]*связанных сервисов mos\.ru[\s\S]*value="cancel" autofocus/);
-    assert.doesNotMatch(html, /aupd_token|restoreConnection|checkConnection|sessionDiagnostic/);
+    assert.doesNotMatch(html, /aupd_token|restoreConnection|checkConnection/);
     assert.doesNotMatch(source.slice(source.indexOf("const logoutButton ="), source.indexOf('document.getElementById("openLastReportBtn")')), /cookies|fetch|reload|storage|tabs\.create|scripting|login\.mos\.ru|MenuItemDropdown/);
 });
 

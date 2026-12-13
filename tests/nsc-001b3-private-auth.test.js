@@ -447,7 +447,7 @@ test("MA-AUTH-001 panel stops after two retries, explains year conflict and igno
     assert.equal(requests, 4);
 });
 
-test("MA-AUTH-001 logout replaces diagnostic controls only for missing year", async () => {
+test("MA-AUTH-001 missing year shows safe diagnostics without requiring another login", async () => {
     const h = harness();
     h.env.chrome.cookies.getAll = async () => Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: "1" }));
     h.state.response = { status: 503, ok: false };
@@ -464,11 +464,20 @@ test("MA-AUTH-001 logout replaces diagnostic controls only for missing year", as
         source.indexOf("async function requestTeacherSession(")), env);
     env.applyPageAssistantsState(await panelState(h));
     assert.equal(nodes.logoutAction.hidden, true);
-    env.applyPageAssistantsState({ state: "year_missing" });
+    const aid = h.state.values.aid;
+    delete h.state.values.aid;
+    env.applyPageAssistantsState(await panelState(h));
+    h.state.values.aid = aid;
     assert.equal(nodes.logoutAction.hidden, false);
     assert.equal(nodes.journalLinks.hidden, true);
-    assert.match(nodes.teacherSessionMessage.textContent, /выйдите из профиля МЭШ и войдите снова/);
+    assert.match(nodes.teacherSessionMessage.textContent, /оставайтесь в журнале/);
+    assert.equal(nodes.sessionDiagnostic.hidden, false);
+    assert.match(nodes.sessionDiagnosticText.textContent, /ACADEMIC_YEAR_MISSING/);
+    assert.match(nodes.sessionDiagnosticText.textContent, /aupd_token/);
+    assert.doesNotMatch(nodes.sessionDiagnosticText.textContent, /synthetic-token|901|82|9:9/);
     env.applyPageAssistantsState({ state: "missing" });
+    assert.equal(nodes.sessionDiagnosticText.textContent, "");
+    assert.equal(nodes.sessionDiagnostic.hidden, true);
     assert.equal(nodes.journalLinks.hidden, false);
     assert.equal(nodes.logoutAction.hidden, true);
     delete h.state.response;

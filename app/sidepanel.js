@@ -414,7 +414,24 @@ function isSchoolMosUrl(url = "") {
 let teacherSessionRequest = 0;
 let hasAuthorizedTeacherSession = false;
 
-function applyPageAssistantsState({ state, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
+function formatYearDiagnostic(d) {
+    if (!d || d.code !== "ACADEMIC_YEAR_MISSING") return "";
+    const known = ["aupd_token", "profile_id", "aid", "subsystem_id", "aupd_current_role"];
+    const names = match => known.filter(match).join(", ") || "нет";
+    const lines = [
+        d.stage + " · " + d.code, "Cookie Store: " + d.store, "HTTP: " + (d.http ?? "нет ответа"),
+        "aid: " + (d.year === "invalid" ? "неверный формат" : "нет доступного значения"),
+        "Основное чтение: " + (d.readNames ? names(key => d.readNames.includes(key)) : "нет сведений")
+    ];
+    for (const [scope, label] of [["root", "Корень"], ["page", "Страница"]]) {
+        const flags = d.cookies?.[scope];
+        lines.push(label + ": " + (flags ? names(key => flags[key]?.present) : "снимок недоступен"));
+        if (flags) lines.push("Конфликт: " + names(key => flags[key]?.conflict));
+    }
+    return lines.join("\n");
+}
+
+function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
     const isSchoolMos = state === "authorized" && isSchoolMosUrl(resolvedUrl);
     const lostWorkspace = currentIsClassJournal && !isSchoolMos;
     if (isSchoolMos) hasAuthorizedTeacherSession = true;
@@ -466,11 +483,14 @@ function applyPageAssistantsState({ state, url: resolvedUrl = "", profileId = nu
         document.getElementById("logoutAction").hidden = state !== "year_missing";
         document.getElementById("journalLinks").hidden = state === "year_missing";
         if (state !== "year_missing") document.getElementById("logoutNotice").textContent = "";
+        const report = state === "year_missing" ? formatYearDiagnostic(diagnostic) : "";
+        document.getElementById("sessionDiagnostic").hidden = !report;
+        document.getElementById("sessionDiagnosticText").textContent = report;
         const copy = {
             loading_journal: ["Журнал загружается", "После загрузки проверим подключение."],
             workspace_missing: ["Авторизуйтесь в журнале", "Откройте Кабинет учителя."],
             year_mismatch: ["Учебный год не совпадает", "Для страницы журнала и корневого адреса указаны разные учебные годы. Обновите журнал."],
-            year_missing: ["Добро пожаловать!", "Для корректной работы МЭШ Ассистента выйдите из профиля МЭШ и войдите снова. Затем откройте раздел «Учитель»."],
+            year_missing: ["Не удалось подтвердить учебный год", "Если расписание уже открыто, оставайтесь в журнале. Раскройте диагностику подключения."],
             store_unverified: ["Не удалось проверить хранилище вкладки", "Дождитесь загрузки журнала и вернитесь в панель."],
             incomplete: ["Не удалось определить профиль", "Откройте рабочую страницу учителя и обновите вкладку."],
             cookie_mismatch: ["Данные сессии различаются", "Данные входа для страницы журнала и корневого адреса не совпадают. Обновите журнал."],
