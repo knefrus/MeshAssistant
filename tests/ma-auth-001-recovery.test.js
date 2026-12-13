@@ -12,10 +12,10 @@ function harness(incognito = false) {
     const cookie = (name, domain, extra = {}) => ({ name, domain, storeId, path: "/", value: "private",
         hostOnly: !domain.startsWith("."), secure: true, httpOnly: true, ...extra });
     const data = [
-        cookie("profile_id", "school.mos.ru", { value: "901" }), cookie("aid", ".school.mos.ru", { path: "/teacher" }),
-        cookie("aupd_token", ".mos.ru"), cookie("theme", "school.mos.ru"),
-        cookie("profile_id", "other.mos.ru"), cookie("aid", "school.mos.ru", { partitionKey: {} }),
-        cookie("profile_id", "school.mos.ru", { storeId: incognito ? "0" : "1" })
+        cookie("aupd_token", ".mos.ru", { value: "synthetic-token" }), cookie("aid", ".school.mos.ru", { path: "/teacher" }),
+        cookie("profile_id", "school.mos.ru"), cookie("theme", "school.mos.ru"),
+        cookie("aupd_current_role", ".mos.ru"), cookie("aupd_token", ".mos.ru", { partitionKey: {} }),
+        cookie("aupd_token", ".mos.ru", { storeId: incognito ? "0" : "1" })
     ];
     const writes = [], reloads = [], checks = [], nodes = {};
     const node = id => nodes[id] ??= {
@@ -39,7 +39,9 @@ function harness(incognito = false) {
             },
             async set(q) {
                 writes.push(q);
-                assert.equal(q.name, "profile_id");
+                assert.equal(q.name, "aupd_token");
+                assert.equal(q.domain, ".mos.ru");
+                assert.equal(q.path, "/");
                 assert.equal(q.expirationDate, 1);
                 assert.equal(q.value, "");
                 assert.equal(q.url, "https://school.mos.ru/");
@@ -99,7 +101,7 @@ test("MA-AUTH-001 rejects ambiguous store, changed tab, mode or session, and no 
         h => { h.tab.url = "https://other.mos.ru/"; },
         h => { h.data[0].value = "changed"; },
         h => { h.data[0].domain = ".school.mos.ru"; h.data[0].hostOnly = false; },
-        h => { h.data[2].value = "changed"; },
+        h => { h.data[0].path = "/teacher"; },
         h => { h.data.splice(0, 2); }
     ]) {
         const h = harness();
@@ -123,7 +125,7 @@ test("MA-AUTH-001 removing the final journal cookie still reloads exactly once",
         h.data.splice(3);
         h.data.splice(1, 1);
         await h.recover();
-        assert.deepEqual(h.data.map(c => c.name), ["aupd_token"]);
+        assert.deepEqual(h.data.map(c => c.name), ["profile_id"]);
         assert.deepEqual(h.reloads, [11]);
     }
 });
@@ -134,17 +136,17 @@ test("MA-AUTH-001 unrelated cookies alone never cause a write or reload", async 
     await h.recover();
     assert.equal(h.writes.length, 0);
     assert.deepEqual(h.reloads, []);
-    assert.match(h.nodes.connectionNotice.textContent, /profile_id/);
+    assert.match(h.nodes.connectionNotice.textContent, /aupd_token/);
 });
 
 test("MA-AUTH-001 wrong store response, foreign tab and unfinished load cannot reach confirmation", async () => {
     for (const change of [
         h => { const get = h.chrome.cookies.get; h.chrome.cookies.get = async q =>
-            q.name === "profile_id" ? { ...h.data[0], storeId: "other" } : get(q); },
-        h => { h.data[0].domain = ".mos.ru"; h.data[0].hostOnly = false; },
+            q.name === "aupd_token" ? { ...h.data[0], storeId: "other" } : get(q); },
+        h => { h.data[0].domain = "school.mos.ru"; h.data[0].hostOnly = true; },
         h => { h.data.unshift({ ...h.data[0], path: "/teacher" }); },
         h => { h.data[0].partitionKey = {}; },
-        h => { h.data[0].hostOnly = false; },
+        h => { h.data[0].hostOnly = true; },
         h => { h.tab.windowId = 8; },
         h => { h.tab.active = false; },
         h => { h.tab.status = "loading"; },
@@ -169,23 +171,23 @@ test("MA-AUTH-001 navigation after expiry prevents reload", async () => {
     assert.match(h.nodes.connectionNotice.textContent, /прервано/);
 });
 
-test("MA-AUTH-001 exact journal domain expires only profile_id even if getAll is unavailable", async () => {
+test("MA-AUTH-001 only the shared aupd_token expires even if getAll is unavailable", async () => {
     const h = harness();
     h.chrome.cookies.getAll = async () => { throw Error("not available"); };
-    Object.assign(h.data[0], { domain: ".school.mos.ru", hostOnly: false });
+    h.data.splice(2, 1); // No profile_id is needed to recover.
     await h.recover();
     assert.equal(h.writes.length, 1);
-    assert.equal(h.writes[0].domain, ".school.mos.ru");
+    assert.equal(h.writes[0].domain, ".mos.ru");
     assert.deepEqual(h.reloads, [11]);
 });
 
-test("MA-AUTH-001 a newly visible parent profile is never removed or retried", async () => {
+test("MA-AUTH-001 a newly visible local token is never removed or retried", async () => {
     const h = harness();
-    const parent = { ...h.data[0], domain: ".mos.ru", hostOnly: false };
-    h.data.push(parent);
+    const local = { ...h.data[0], domain: "school.mos.ru", hostOnly: true };
+    h.data.push(local);
     await h.recover();
     assert.equal(h.writes.length, 1);
-    assert.ok(h.data.includes(parent));
+    assert.ok(h.data.includes(local));
     assert.deepEqual(h.reloads, []);
 });
 
@@ -194,10 +196,27 @@ test("MA-AUTH-001 switching tabs during the final cookie read aborts before expi
     const get = h.chrome.cookies.get;
     await h.recover(true, () => {
         h.chrome.cookies.get = async q => {
-            if (q.name === "profile_id") h.tab.active = false;
+            if (q.name === "aupd_token") h.tab.active = false;
             return get(q);
         };
     });
     assert.equal(h.writes.length, 0);
     assert.deepEqual(h.reloads, []);
+});
+
+test("MA-AUTH-001 changed private token during confirmation requires a new decision", async () => {
+    const h = harness(true);
+    await h.recover(true, () => { h.data[0].value = "new-synthetic-token"; });
+    assert.equal(h.writes.length, 0);
+    assert.deepEqual(h.reloads, []);
+    assert.doesNotMatch(h.nodes.connectionNotice.textContent, /synthetic-token/);
+});
+
+test("MA-AUTH-001 dialog discloses shared sign-out and defaults to cancellation", () => {
+    const html = fs.readFileSync(path.join(app, "sidepanel.html"), "utf8");
+    const dialog = html.match(/<dialog id="restoreDialog"[\s\S]*?<\/dialog>/)[0];
+    assert.match(dialog, /общую cookie авторизации.*mos\.ru/);
+    assert.match(dialog, /повторный вход.*связанн/);
+    assert.match(dialog, /value="cancel" autofocus/);
+    assert.match(dialog, /value="restore">Удалить aupd_token и обновить/);
 });

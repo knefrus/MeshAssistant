@@ -622,7 +622,7 @@ checkConnectionBtn.addEventListener("click", async () => {
 });
 
 // Only the panel can initiate recovery. Never accept a URL, cookie or store from a message.
-async function journalRecoveryTarget() {
+async function journalRecoveryTarget(previousStore) {
     const mode = chrome.extension.inIncognitoContext;
     if (chrome.runtime.getManifest().incognito !== "split" || typeof mode !== "boolean" ||
         !Number.isInteger(currentWindowId)) return null;
@@ -636,24 +636,20 @@ async function journalRecoveryTarget() {
     const stores = await chrome.cookies.getAllCookieStores();
     const memberships = stores.filter(store => store.tabIds.includes(tab.id));
     if (memberships.length > 1 || (!mode && memberships.length !== 1)) return null;
-    // Same store proof as the split worker, including omitted private memberships.
+    // The split private worker may not enumerate its own default store.
     const token = await chrome.cookies.get({ url: root, name: "aupd_token" });
-    const storeId = token?.storeId;
-    if (!token?.value || !storeId || token.partitionKey ||
-        (memberships.length && memberships[0].id !== storeId)) return null;
-    const getProfile = url => chrome.cookies.get({ url, name: "profile_id", ...(!mode && { storeId }) });
-    const [profile, page] = await Promise.all([getProfile(root), getProfile(tab.url)]);
-    if (profile || page) {
-        if (![profile, page].every(c => c?.name === "profile_id" && c.storeId === storeId &&
-            !c.partitionKey && c.path === "/" && c.value &&
-            ((c.hostOnly === true && c.domain === "school.mos.ru") ||
-             (c.hostOnly === false && c.domain === ".school.mos.ru"))) ||
-            profile.domain !== page.domain || profile.value !== page.value) return null;
+    const storeId = token?.storeId ?? previousStore;
+    if (!storeId || (memberships.length && memberships[0].id !== storeId)) return null;
+    const page = await chrome.cookies.get({ url: tab.url, name: "aupd_token", ...(!mode && { storeId }) });
+    if (token || page) {
+        if (![token, page].every(c => c?.name === "aupd_token" && c.storeId === storeId &&
+            c.domain === ".mos.ru" && c.hostOnly === false && c.path === "/" && !c.partitionKey && c.value) ||
+            token.value !== page.value) return null;
     }
     const current = await chrome.tabs.get(tab.id);
     if (!current?.active || current.id !== tab.id || current.windowId !== tab.windowId ||
         current.incognito !== mode || current.status !== "complete" || current.url !== tab.url) return null;
-    return { id: tab.id, url: tab.url, storeId, mode, token: token.value, profile };
+    return { id: tab.id, url: tab.url, storeId, mode, token };
 }
 
 restoreConnectionBtn.addEventListener("click", async event => {
@@ -664,11 +660,7 @@ restoreConnectionBtn.addEventListener("click", async event => {
     try {
         const original = await journalRecoveryTarget();
         if (!original) {
-            connectionNotice.textContent = "Не удалось однозначно подтвердить вкладку, хранилище или принадлежность profile_id журналу. Данные не изменены.";
-            return;
-        }
-        if (!original.profile) {
-            connectionNotice.textContent = "Cookie profile_id журнала не найдена. Данные не изменены.";
+            connectionNotice.textContent = "Не удалось подтвердить вкладку и общую cookie aupd_token в этом режиме. Данные не изменены.";
             return;
         }
         if (currentIsClassJournal) return;
@@ -679,28 +671,29 @@ restoreConnectionBtn.addEventListener("click", async event => {
         });
         if (!confirmed) return;
 
-        const { id, url, storeId, mode, token, profile } = original;
-        const sameSession = live => live?.id === id && live.url === url && live.mode === mode &&
-            live.storeId === storeId && live.token === token;
+        const { id, url, storeId, mode, token } = original;
+        const sameContext = live => live?.id === id && live.url === url &&
+            live.mode === mode && live.storeId === storeId;
         const live = await journalRecoveryTarget();
-        if (currentIsClassJournal || !sameSession(live) || live.profile?.domain !== profile.domain ||
-            live.profile.value !== profile.value) throw new Error("Session changed");
+        if (currentIsClassJournal || !sameContext(live) || live.token?.value !== token.value) {
+            throw new Error("Session changed");
+        }
 
-        // Expire only this domain/path. URL-only removal could select a parent cookie.
+        // Expire only the confirmed shared cookie, never a same-name journal cookie.
         started = true;
         await chrome.cookies.set({
-            url: "https://school.mos.ru/", name: "profile_id", path: "/", value: "", expirationDate: 1,
-            secure: live.profile.secure, httpOnly: live.profile.httpOnly,
-            ...(!profile.hostOnly && { domain: profile.domain }), ...(!mode && { storeId })
+            url: "https://school.mos.ru/", name: "aupd_token", domain: ".mos.ru", path: "/",
+            value: "", expirationDate: 1, secure: live.token.secure, httpOnly: live.token.httpOnly,
+            ...(!mode && { storeId })
         });
-        const after = await journalRecoveryTarget();
-        if (!sameSession(after) || after.profile) throw new Error("Removal not verified");
+        const after = await journalRecoveryTarget(storeId);
+        if (!sameContext(after) || after.token) throw new Error("Removal not verified");
         // tabs.onUpdated (complete) triggers the normal teacher session check.
         await chrome.tabs.reload(id);
-        connectionNotice.textContent = "Cookie profile_id удалена. После загрузки журнал пройдёт повторную проверку.";
+        connectionNotice.textContent = "Cookie aupd_token удалена. Войдите в журнал. Подключение проверится автоматически.";
     } catch {
         connectionNotice.textContent = started
-            ? "Восстановление прервано. Cookie profile_id могла быть удалена. Проверьте подключение."
+            ? "Восстановление прервано. Cookie aupd_token могла быть удалена. Проверьте вход в журнал."
             : "Не удалось подтвердить вкладку и сеанс. Cookies не изменены.";
     } finally {
         restoreConnectionBtn.disabled = checkConnectionBtn.disabled = false;

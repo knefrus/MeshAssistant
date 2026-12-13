@@ -682,10 +682,10 @@
     <dialog id="restoreDialog" class="guide-dialog" aria-labelledby="restoreTitle" aria-describedby="restoreWarning">
         <div class="guide-header"><span class="guide-title" id="restoreTitle">Восстановить подключение?</span></div>
         <form method="dialog" class="guide-body">
-            <p id="restoreWarning">Расширение удалит только cookie profile_id журнала school.mos.ru и обновит активную вкладку. Это может повлиять на выбор профиля в других окнах этого режима. Сохраните изменения перед продолжением.</p>
-            <p>Токен входа, общие cookies mos.ru, настройки расширения и отчёты останутся без изменений.</p>
+            <p id="restoreWarning">Расширение удалит общую cookie авторизации aupd_token домена mos.ru в текущем профиле и режиме Chrome. Может потребоваться повторный вход в журнал и связанные сервисы mos.ru во всех окнах этого режима.</p>
+            <p>Сохраните изменения перед обновлением вкладки журнала. Остальные cookies, настройки расширения, избранное и история отчётов сохранятся.</p>
             <button type="submit" class="btn btn-secondary" value="cancel" autofocus>Отмена</button>
-            <button type="submit" class="btn btn-danger" value="restore">Удалить profile_id и обновить</button>
+            <button type="submit" class="btn btn-danger" value="restore">Удалить aupd_token и обновить</button>
         </form>
     </dialog>
 

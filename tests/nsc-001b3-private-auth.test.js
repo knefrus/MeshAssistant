@@ -687,3 +687,25 @@ test("MA-AUTH-001 primary read separates journal and shared cookie scopes even w
         assert.equal((await h.send({ action: "teacher_session:state", windowId: 7 }, { tab: h.state.tab })).diagnostic, undefined);
     }
 });
+
+test("MA-AUTH-001 after token recovery the journal must confirm year and profile again", async () => {
+    for (const incognito of [false, true]) {
+        const h = harness({ incognito });
+        const messages = [];
+        h.env.chrome.runtime.sendMessage = async m => messages.push(m);
+        delete h.state.values.aid;
+        assert.equal((await panelState(h)).state, "year_missing");
+        h.change("aupd_token", "");
+        h.state.update(11, { status: "complete" }, h.state.tab);
+        assert.ok(messages.some(m => m.type === "mesh_context_changed" && m.reason === "journal_routing_changed"));
+        assert.equal((await panelState(h)).state, "signed_out");
+        h.change("aupd_token", "synthetic-token");
+        assert.equal((await panelState(h)).state, "year_missing");
+        assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        h.change("aid", "83");
+        const result = await panelState(h);
+        assert.equal(result.state, "authorized");
+        assert.equal(result.academicYearId, "83");
+        assert.equal(h.calls.filter(c => c.type === "fetch").length, 1);
+    }
+});
