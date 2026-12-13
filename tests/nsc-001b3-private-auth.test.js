@@ -794,3 +794,140 @@ for (const incognito of [false, true]) {
         assert.equal((await h.context()).headers.aid, "82");
     });
 }
+
+const schoolApi = "https://school.mos.ru/api/ej/";
+const planPath = schoolApi + "plan/teacher/v1/schedule_items";
+const ecPath = schoolApi + "ec/teacher/v1/ec_schedule_items";
+const settingsPath = schoolApi + "core/teacher/v1/school_settings/get_setting";
+const timingRow = (path, year = "82", at = 10) => ({
+    name: path + "?academic_year_id=" + year + (path === settingsPath ? "&organization_id=711" : "&teacher_id=901"),
+    responseStatus: 200, initiatorType: "fetch", startTime: at
+});
+
+function timingHarness(incognito = false) {
+    const h = harness({ incognito });
+    delete h.state.values.aid;
+    const doc = { id: "doc-1", now: 1, rows: [], signals: [] };
+    const location = new URL(h.state.tab.url);
+    const frame = vm.createContext({
+        URL, location, document: {
+            get cookie() { return Object.entries(h.state.values).map(([k, v]) => k + "=" + v).join("; "); }
+        },
+        chrome: { runtime: { sendMessage: async msg => doc.signals.push(msg) } },
+        performance: { timeOrigin: Date.now() - 1000, now: () => doc.now,
+            getEntriesByType: type => type === "resource" ? doc.rows : [] },
+        PerformanceObserver: class {
+            constructor(cb) { doc.signal = () => cb({ getEntries: () => doc.rows }); }
+            observe() {}
+        }
+    });
+    vm.runInContext("globalThis.window=globalThis.top=globalThis", frame);
+    for (const file of ["js/subject-context.js", "js/settings.js", "js/content-core.js"]) load(frame, file);
+    h.env.chrome.scripting.executeScript = async ({ target, func, args }) => {
+        if (target.tabId !== h.state.tab?.id || (target.documentIds && target.documentIds[0] !== doc.id)) return [];
+        const invoke = vm.runInContext("(" + func.toString() + ")", frame);
+        // Chrome may omit null-valued keys when serializing injection arguments.
+        const serialized = JSON.parse(JSON.stringify(args, (_, v) => v === null ? undefined : v));
+        return [{ frameId: 0, documentId: doc.id, result: invoke(...serialized) }];
+    };
+    return { ...h, doc, core: frame.MeshCore };
+}
+
+for (const incognito of [false, true]) {
+    test("MA-AUTH-002 B verified pair unlocks panel, content and operations in the current document, private=" + incognito, async () => {
+        const h = timingHarness(incognito);
+        h.doc.rows = [timingRow(settingsPath), timingRow(ecPath), timingRow(planPath), timingRow(ecPath),
+            timingRow(schoolApi + "plan/teacher/v1/test_lessons", "99")];
+        await assert.rejects(h.context(), code("ACADEMIC_YEAR_MISSING"));
+        const panel = await panelState(h);
+        assert.equal(panel.state, "authorized");
+        assert.equal(panel.academicYearId, "82");
+        assert.ok(!("aid" in h.calls.find(c => c.type === "fetch").options.headers));
+        const op = await h.context();
+        assert.equal(op.headers.aid, "82");
+        assert.equal(op.owner.academicYearId, "82");
+        const snapshot = h.core.captureApiContext();
+        assert.equal(snapshot.headers.aid, "82");
+        await h.env.assertLessonTabContext(op);
+        h.doc.rows.push(timingRow(planPath, "83"));
+        h.doc.signal();
+        assert.equal(h.doc.signals.at(-1).type, "context_changed");
+        assert.throws(() => h.core.assertApiContext(snapshot), code("PROFILE_CONTEXT_CHANGED"));
+        await assert.rejects(h.env.assertLessonTabContext(op));
+        assert.equal((await panelState(h)).diagnostic.stage, "year_mismatch");
+    });
+
+    test("MA-AUTH-002 B changing the document or session invalidates timing, private=" + incognito, async () => {
+        const h = timingHarness(incognito);
+        h.doc.rows = [timingRow(settingsPath), timingRow(planPath)];
+        h.state.afterFetch = () => { h.doc.id = "doc-2"; };
+        assert.equal((await panelState(h)).state, "checking");
+        await assert.rejects(h.context());
+        delete h.state.afterFetch;
+        assert.equal((await panelState(h)).state, "authorized");
+        h.change("profile_id", "902");
+        h.change("profile_id", "901");
+        assert.equal((await panelState(h)).state, "profile_only");
+        assert.throws(() => h.core.captureApiContext());
+    });
+}
+
+test("MA-AUTH-002 B a late matching teacher completes the school pair once", async () => {
+    const h = timingHarness();
+    h.doc.rows = [timingRow(settingsPath)];
+    assert.equal((await panelState(h)).state, "profile_only");
+    h.doc.rows.push(timingRow(ecPath));
+    h.doc.signal();
+    h.doc.signal();
+    assert.equal(h.doc.signals.length, 1);
+    assert.equal((await panelState(h)).state, "authorized");
+});
+
+test("MA-AUTH-002 B failed, out of scope, duplicate and stale records cannot unlock a year", async () => {
+    for (const patch of [{ startTime: 0 }, { responseStatus: 0 }, { responseStatus: 403 },
+        { responseStatus: undefined }, { initiatorType: "img" },
+        { name: timingRow(planPath).name.replace("school.mos.ru", "other.invalid") },
+        { name: timingRow(planPath).name.replace("schedule_items", "test_lessons") },
+        { name: timingRow(planPath).name + "&academic_year_id=82" },
+        { name: timingRow(planPath).name.replace("901", "902") },
+        { name: timingRow(planPath, "2026").name }]) {
+        const h = timingHarness();
+        h.doc.rows = [timingRow(settingsPath), { ...timingRow(planPath), ...patch }];
+        assert.notEqual((await panelState(h)).state, "authorized");
+        await assert.rejects(h.context());
+    }
+});
+
+test("MA-AUTH-002 B cookie alone works but never overrides a contradictory observation", async () => {
+    const h = timingHarness();
+    h.state.values.aid = "82";
+    assert.equal((await panelState(h)).state, "authorized");
+    h.doc.rows = [timingRow(ecPath, "83")];
+    assert.equal((await panelState(h)).diagnostic.stage, "year_mismatch");
+    await assert.rejects(h.context());
+    assert.throws(() => h.core.captureApiContext());
+});
+
+test("MA-AUTH-002 B no fallback from an unverified school or a previous organization", async () => {
+    const h = timingHarness();
+    h.doc.rows = [timingRow(settingsPath), timingRow(planPath)];
+    assert.equal((await panelState(h)).state, "authorized");
+    const old = h.core.captureApiContext();
+    h.doc.now = 20;
+    h.state.response = { ok: true, status: 200, json: async () => ({ school_integration_id: 712 }) };
+    assert.equal((await panelState(h)).state, "profile_only");
+    assert.throws(() => h.core.assertApiContext(old));
+    h.state.response.json = async () => ({ school_id: 711 });
+    assert.equal((await panelState(h)).state, "profile_only");
+    await assert.rejects(h.context());
+});
+
+test("MA-AUTH-002 B extension reads cannot confirm the year independently", async () => {
+    for (const route of [settingsPath, planPath]) {
+        const h = timingHarness();
+        h.core.noteYearRequest(timingRow(route).name);
+        h.doc.rows = [timingRow(settingsPath), timingRow(planPath)];
+        assert.equal((await panelState(h)).state, "profile_only");
+        await assert.rejects(h.context());
+    }
+});

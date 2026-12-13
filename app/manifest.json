@@ -46,7 +46,13 @@
       "js": [
         "js/subject-context.js",
         "js/settings.js",
-        "js/content-core.js",
+        "js/content-core.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://school.mos.ru/*"],
+      "js": [
         "js/teacher-metrics.js",
         "js/journal-static.js",
         "js/assistants/skills.js",

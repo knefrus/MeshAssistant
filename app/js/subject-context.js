@@ -48,6 +48,40 @@
         return { ok: true, profileId: String(activeId) };
     }
 
+    // The caller supplies the current document's entries and a confirmed teacher/school pair.
+    function resolveJournalYear(entries, { profileId, organizationId, cookieAid, since, ownRequests }) {
+        const cookie = normalizeAcademicYearId(cookieAid);
+        const conflict = { conflict: true };
+        if (cookieAid && !cookie) return conflict;
+        if (!normalizeMa003Id(profileId) || !normalizeMa003Id(organizationId)) return { academicYearId: cookie };
+        let year = cookie;
+        let teacher = false, school = false;
+        for (const entry of entries) {
+            if (!Number.isFinite(since) || !Number.isFinite(entry.startTime) || entry.startTime < since ||
+                !["fetch", "xmlhttprequest"].includes(entry.initiatorType) ||
+                !Number.isInteger(entry.responseStatus) || entry.responseStatus < 200 || entry.responseStatus >= 300 ||
+                !entry.name?.startsWith("https://school.mos.ru/api/ej/")) continue;
+            let url;
+            try { url = new URL(entry.name); } catch { continue; }
+            const settings = url.pathname === "/api/ej/core/teacher/v1/school_settings/get_setting";
+            const schedule = url.pathname === "/api/ej/plan/teacher/v1/schedule_items" ||
+                url.pathname === "/api/ej/ec/teacher/v1/ec_schedule_items";
+            if ((!settings && !schedule) || !url.searchParams.has("academic_year_id")) continue;
+            const one = key => url.searchParams.getAll(key).length === 1 ? url.searchParams.get(key) : null;
+            if ((schedule || url.searchParams.has("teacher_id")) && one("teacher_id") !== profileId) return conflict;
+            if ((settings || url.searchParams.has("organization_id")) &&
+                (!organizationId || one("organization_id") !== organizationId)) return conflict;
+            const id = normalizeAcademicYearId(one("academic_year_id"));
+            if (!id || (year && year !== id)) return conflict;
+            // Own reads cannot establish the year. Contradictory evidence still blocks it.
+            if (entry.startTime >= ownRequests?.get(url.origin + url.pathname)) continue;
+            year = id;
+            teacher ||= schedule;
+            school ||= settings;
+        }
+        return { academicYearId: cookie || (teacher && school ? year : null) };
+    }
+
     function resolveAcademicYearId({ explicit, profile, cookieAid } = {}) {
         const explicitId = normalizeAcademicYearId(explicit);
         const profileId = normalizeAcademicYearId(profile);
@@ -188,6 +222,7 @@
         selectActiveTeacherProfile,
         sameProfileContext,
         resolveAcademicYearId,
+        resolveJournalYear,
         requireAcademicYearId,
         normalizeSubjectContext,
         indexMaterialBatch,

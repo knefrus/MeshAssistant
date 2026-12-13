@@ -1851,6 +1851,37 @@ async function assertLiveLessonTab(tab) {
     }
 }
 
+// Only the isolated main frame may report a year. No request URL or cookie value crosses the boundary.
+let yearBoundary = 0;
+async function inspectJournalYear(tab, headers, revision, binding) {
+    if (!isSplitSessionMode() || !chrome.scripting?.executeScript) return null;
+    const target = binding?.documentId ? { tabId: tab.id, documentIds: [binding.documentId] }
+        : { tabId: tab.id, frameIds: [0] };
+    let frames;
+    try {
+        frames = await chrome.scripting.executeScript({
+            target,
+            func: ({ href, profile, school, aid, boundary }) => {
+                if (window !== window.top || location.href !== href) return { changed: true };
+                return window.MeshCore?.readJournalYear?.(profile, school, aid, boundary) ?? null;
+            },
+            args: [{ href: tab.url, profile: headers["profile-id"], aid: headers.aid || "",
+                boundary: yearBoundary, ...(binding && { school: binding.organizationId || "" }) }]
+        });
+    } catch {
+        throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
+    }
+    if (!frames) return null;
+    const [frame] = frames;
+    if (frames.length !== 1 || frame.frameId !== 0 || !frame.documentId || frame.result?.changed ||
+        (binding?.documentId && binding.documentId !== frame.documentId) || lessonContextRevision !== revision) {
+        throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
+    }
+    await assertLiveLessonTab(tab);
+    if (lessonContextRevision !== revision) throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
+    return { ...frame.result, documentId: frame.documentId };
+}
+
 async function readLessonTabContext(tab, trace) {
     if (!Number.isInteger(tab?.id) || !Number.isInteger(tab.windowId) ||
         !tabMatchesWorkerMode(tab) ||
@@ -1887,10 +1918,10 @@ async function readLessonTabContext(tab, trace) {
     if (trace) Object.assign(trace, {
         store: memberships.length ? "verified" : "private_default", storeId, stage: "root"
     });
-    const headers = await getSmartPickSchoolHeaders(false, storeId, MOS_SCHOOL_ORIGIN, trace);
+    const headers = await getSmartPickSchoolHeaders(false, storeId, MOS_SCHOOL_ORIGIN, trace, true);
     if (trace) trace.stage = "page";
     const documentHeaders = tab.url === MOS_SCHOOL_ORIGIN || tab.url === MOS_SCHOOL_ORIGIN + "/"
-        ? headers : await getSmartPickSchoolHeaders(false, storeId, tab.url, trace);
+        ? headers : await getSmartPickSchoolHeaders(false, storeId, tab.url, trace, true);
     if (trace && headers.aid !== documentHeaders.aid) trace.stage = "year_mismatch";
     else if (trace && Object.keys(headers).some(key => headers[key] !== documentHeaders[key])) {
         trace.stage = "cookie_mismatch";
@@ -1910,6 +1941,14 @@ async function readLessonTabContext(tab, trace) {
         headers.Authorization !== "Bearer " + decodeURIComponent(defaultToken.value)) {
         throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
     }
+    const evidence = trace?.recheck ? null : await inspectJournalYear(tab, headers, revision);
+    if (!trace?.panel) {
+        if (evidence?.conflict) throw smartPickReadError("ACADEMIC_YEAR_SOURCE_MISMATCH");
+        if (!headers.aid) {
+            if (!evidence?.organizationId) throw smartPickReadError("ACADEMIC_YEAR_MISSING");
+            headers.aid = MeshSubjectContext.requireAcademicYearId({ explicit: evidence.academicYearId });
+        }
+    }
     const profile = trace?.panel && !headers.aid
         ? { profileId: headers["profile-id"] }
         : globalThis.MeshSubjectContext.normalizeProfileContext({
@@ -1918,7 +1957,8 @@ async function readLessonTabContext(tab, trace) {
     const role = [headers["x-mes-roleid"], headers["x-mes-globalroleid"]].join(":");
     const owner = { ...profile, tabId: tab.id, windowId: tab.windowId, storeId,
         ...(isSplitSessionMode() && { role }) };
-    return { owner, headers, revision, ...(!headers.aid && { profileTab: tab }) };
+    return { owner, headers, revision, documentId: evidence?.documentId, organizationId: evidence?.organizationId,
+        ...(trace?.panel && { profileTab: tab }) };
 }
 
 function requireInitiatingProfile(expected, owner) {
@@ -2067,7 +2107,7 @@ async function requireRunOwner(owner, runId, windowId, initiating) {
 
 const schoolCookieNames = ["aupd_token", "profile_id", "aid", "subsystem_id", "aupd_current_role"];
 
-async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS_SCHOOL_ORIGIN, trace) {
+async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS_SCHOOL_ORIGIN, trace, allowMissingYear = false) {
     const scopes = trace?.panel ? {} : undefined;
     if (scopes) trace.cookieScopes = scopes;
     const values = await Promise.all(schoolCookieNames.map(name => getSmartPickCookie(url, name, storeId, scopes)));
@@ -2075,8 +2115,8 @@ async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS
     const [token, profileId, aid, subsystemId, currentRole] = values;
     let year;
     try {
-        // Only the trusted panel may check a profile before the year cookie appears.
-        if (aid || !trace?.panel) year = globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: aid });
+        // The tab reader checks both URLs before consulting the confirmed document.
+        if (aid || !allowMissingYear) year = globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: aid });
     } catch (error) {
         // Only classify the effective cookie. Never attach its value to an error.
         error.year = aid ? "invalid" : "missing";
@@ -2115,7 +2155,8 @@ function smartPickReadError(code) {
 
 async function assertLessonTabContext(expected) {
     const current = await readOwnedLessonContext(expected.owner);
-    if (current.revision !== expected.revision || Object.keys(expected.headers).some(key =>
+    if (current.revision !== expected.revision || current.documentId !== expected.documentId ||
+        current.organizationId !== expected.organizationId || Object.keys(expected.headers).some(key =>
         current.headers[key] !== expected.headers[key]
     )) throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
 }
@@ -2788,10 +2829,10 @@ async function findSchoolMosTab(preferredWindowId = null, { requireWindow = fals
 const pendingTeacherChecks = new Map();
 const activeHomeworkRoutes = new Map();
 
-// A yearless profile is never an operation owner. Re-read the originating live tab only.
+// Recheck the original cookie snapshot without substituting a derived year during profile verification.
 async function assertTeacherContext(context) {
     if (!context.profileTab) return assertLessonTabContext(context);
-    const current = await readLessonTabContext(context.profileTab, { panel: true });
+    const current = await readLessonTabContext(context.profileTab, { panel: true, recheck: true });
     if (!current.profileTab || current.revision !== context.revision ||
         current.owner.storeId !== context.owner.storeId ||
         Object.keys({ ...context.headers, ...current.headers }).some(key => context.headers[key] !== current.headers[key])) {
@@ -2802,7 +2843,9 @@ async function assertTeacherContext(context) {
 async function confirmTeacherSession(context) {
     const { owner, revision, headers } = context;
     const pending = pendingTeacherChecks.get(owner.tabId);
-    if (pending?.revision === revision && sameSessionOwner(pending.owner, owner)) return pending.result;
+    if (pending?.revision === revision && pending.documentId === context.documentId &&
+        pending.organizationId === context.organizationId && pending.panel === Boolean(context.profileTab) &&
+        sameSessionOwner(pending.owner, owner)) return pending.result;
 
     const result = (async () => {
         await assertTeacherContext(context);
@@ -2824,13 +2867,18 @@ async function confirmTeacherSession(context) {
         if (!response.ok) throw failure("TEACHER_CHECK_UNAVAILABLE");
         const profile = await response.json().catch(() => null);
         await recheck();
-        if (!MeshSubjectContext.normalizeMa003Id(profile?.school_integration_id) &&
-            !MeshSubjectContext.normalizeMa003Id(profile?.school_id)) {
+        const school = MeshSubjectContext.normalizeMa003Id(profile?.school_integration_id);
+        if (!school && !MeshSubjectContext.normalizeMa003Id(profile?.school_id)) {
             throw failure("TEACHER_NOT_AUTHORIZED");
         }
-        return http;
+        const organizationId = school ? String(school) : null;
+        if (!context.profileTab && context.organizationId && context.organizationId !== organizationId) {
+            throw failure("PROFILE_CONTEXT_CHANGED");
+        }
+        return { http, organizationId };
     })();
-    pendingTeacherChecks.set(owner.tabId, { owner, revision, result });
+    pendingTeacherChecks.set(owner.tabId, { owner, revision, result, documentId: context.documentId,
+        organizationId: context.organizationId, panel: Boolean(context.profileTab) });
     try {
         return await result;
     } finally {
@@ -2869,9 +2917,20 @@ async function readAvailableTeacherContext(windowId, trace) {
                 throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
             }
             if (trace) trace.stage = "profile";
-            const http = await confirmTeacherSession(context);
+            const { http, organizationId } = await confirmTeacherSession(context);
             if (trace) Object.assign(trace, { stage: "recheck", http });
-            if (context.profileTab) trace.cookies = await describeSessionCookies(tab.url, context.owner.storeId);
+            if (context.profileTab) {
+                const evidence = await inspectJournalYear(tab, context.headers, context.revision,
+                    { documentId: context.documentId, organizationId });
+                if (evidence?.conflict) {
+                    trace.stage = "year_mismatch";
+                    throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
+                }
+                if (!context.headers.aid && context.documentId && organizationId && evidence?.organizationId === organizationId) {
+                    context.owner.academicYearId = MeshSubjectContext.normalizeAcademicYearId(evidence.academicYearId);
+                }
+                if (!context.owner.academicYearId) trace.cookies = await describeSessionCookies(tab.url, context.owner.storeId);
+            }
             await assertTeacherContext(context);
             return { ...context, tab };
         } catch (error) {
@@ -2928,7 +2987,7 @@ async function readPanelTeacherSession(windowId, panel = false, needsSessionRefr
         const trace = { stage: "navigation", store: "unchecked", http: null, panel, needsSessionRefresh };
         try {
             const context = await readAvailableTeacherContext(windowId, trace);
-            if (context.profileTab) {
+            if (!context.owner.academicYearId) {
                 const { store, http, cookies, readNames, cookieScopes } = trace;
                 return { state: "profile_only", diagnostic: { stage: "profile", code: "ACADEMIC_YEAR_MISSING",
                     year: "missing", store, http, cookies, readNames, cookieScopes } };
@@ -3031,6 +3090,7 @@ function invalidateLessonsSchedule(windowId, reason) {
 
 chrome.cookies?.onChanged?.addListener(({ cookie }) => {
     if (!affectsLessonContext(cookie)) return;
+    if (cookie.name !== "aid") yearBoundary = Date.now() + 1;
     lessonContextRevision += 1;
     invalidateLessonsSchedule(undefined, "authorization_changed");
     tickLessonsRun({ allowBgTab: false }).catch(() => {});

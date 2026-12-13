@@ -325,6 +325,7 @@
         url.searchParams.set("page", "1");
         url.searchParams.set("per_page", "500");
 
+        window.MeshCore.noteYearRequest?.(url);
         const res = await fetch(url.toString(), {
             credentials: "include",
             headers

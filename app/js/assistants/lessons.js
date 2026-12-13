@@ -12,12 +12,18 @@
         return "";
     }
 
+    function currentYear() {
+        if (window.MeshCore?.getAcademicYearId) return window.MeshCore.getAcademicYearId();
+        return globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: getCookieValue("aid") });
+    }
+
     function assertScheduleContext(snapshot) {
         if (window.location?.href?.startsWith("https://school.mos.ru/") &&
             !MeshSubjectContext.isTeacherWorkspaceUrl(window.location.href)) {
             throw scheduleReadError("PROFILE_CONTEXT_CHANGED", "Контекст журнала изменился.");
         }
-        const year = globalThis.MeshSubjectContext.normalizeAcademicYearId(getCookieValue("aid"));
+        let year;
+        try { year = currentYear(); } catch { year = null; }
         if (year !== snapshot.academicYearId ||
             getCookieValue("aupd_token") !== snapshot.token ||
             getCookieValue("profile_id") !== snapshot.profileId ||
@@ -36,9 +42,7 @@
 
     async function resolveTeacherContext() {
         // Resolve fresh identity and year; never retain an old profile or year across calls.
-        const academicYearId = globalThis.MeshSubjectContext.requireAcademicYearId({
-            cookieAid: getCookieValue("aid")
-        });
+        const academicYearId = currentYear();
         const token = getCookieValue("aupd_token");
         const snapshot = {
             academicYearId, token, profileId: getCookieValue("profile_id"),
@@ -282,6 +286,7 @@
 
         let res;
         try {
+            window.MeshCore?.noteYearRequest?.(url);
             res = await fetch(url.toString(), {
                 credentials: "include",
                 headers: {
@@ -419,7 +424,7 @@
             if (expectedProfile !== undefined) {
                 const expected = globalThis.MeshSubjectContext.normalizeProfileContext(expectedProfile);
                 const actual = globalThis.MeshSubjectContext.normalizeProfileContext({
-                    profileId: getCookieValue("profile_id"), academicYearId: getCookieValue("aid")
+                    profileId: getCookieValue("profile_id"), academicYearId: currentYear()
                 });
                 if (!expected || !actual) throw scheduleReadError("PROFILE_CONTEXT_MISSING", "Не подтверждён профиль.");
                 if (expected.profileId !== actual.profileId || expected.academicYearId !== actual.academicYearId) {

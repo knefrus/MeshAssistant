@@ -229,9 +229,82 @@
         }
     }
 
-    // Until the profile API schema is confirmed, use only the validated aid cookie.
+    // Document-local only. A late injection cannot vouch for older requests.
+    const ownYearRequests = new Map();
+    let yearSince = globalThis.performance?.now?.() ?? Infinity;
+    let yearScope = null;
+    let lastYearResult;
+    function identity() {
+        return JSON.stringify(["aupd_token", "profile_id", "subsystem_id", "aupd_current_role"].map(getCookie));
+    }
+    let yearIdentity = typeof document !== "undefined" && typeof document.cookie === "string" ? identity() : null;
+
+    function resetYearScope() {
+        yearScope = null;
+        yearIdentity = identity();
+        yearSince = (globalThis.performance?.now?.() ?? Infinity) + 1;
+        ownYearRequests.clear();
+    }
+    window.addEventListener?.("pagehide", resetYearScope);
+    window.addEventListener?.("pageshow", event => { if (event.persisted) resetYearScope(); });
+    window.cookieStore?.addEventListener("change", event => {
+        if ([...event.changed, ...event.deleted].some(c =>
+            ["aupd_token", "profile_id", "subsystem_id", "aupd_current_role"].includes(c.name))) resetYearScope();
+    });
+
+    function noteYearRequest(url) {
+        if (!globalThis.performance?.now) return;
+        const href = String(url);
+        if (!href.includes("academic_year_id=")) return;
+        const path = href.split("?")[0];
+        if (!ownYearRequests.has(path)) ownYearRequests.set(path, performance.now());
+    }
+
+    function documentYear() {
+        if (yearIdentity !== identity()) resetYearScope();
+        const cookieAid = getCookie("aid");
+        if (!yearScope) return { academicYearId: MeshSubjectContext.normalizeAcademicYearId(cookieAid) };
+        return MeshSubjectContext.resolveJournalYear(performance.getEntriesByType("resource"),
+            { ...yearScope, cookieAid, since: yearSince, ownRequests: ownYearRequests });
+    }
+
+    // Only called in the isolated top frame by the worker. Never expose request URLs.
+    function readJournalYear(profileId, organizationId, cookieAid, boundary) {
+        if (yearIdentity !== identity()) resetYearScope();
+        if (getCookie("profile_id") !== profileId || !getCookie("aupd_token") ||
+            (getCookie("aid") || "") !== cookieAid) return { changed: true };
+        const since = boundary - performance.timeOrigin;
+        if (since > yearSince) {
+            yearSince = since;
+            yearScope = null;
+        }
+        if (organizationId !== undefined) {
+            if (yearScope && (yearScope.profileId !== profileId || yearScope.organizationId !== organizationId)) {
+                resetYearScope();
+            }
+            yearScope = organizationId ? { profileId, organizationId } : null;
+        }
+        const result = documentYear();
+        if (organizationId !== undefined) lastYearResult = result.conflict || result.academicYearId;
+        return { ...result, organizationId: yearScope?.organizationId };
+    }
+
+    // A late journal response can complete the pair after the panel has already opened.
+    if (typeof PerformanceObserver === "function") {
+        new PerformanceObserver(list => {
+            if (!yearScope || !list.getEntries().some(e => e.name.includes("academic_year_id="))) return;
+            const result = documentYear();
+            const next = result.conflict || result.academicYearId;
+            if (next === lastYearResult) return;
+            lastYearResult = next;
+            sendPanelUpdate({ type: "context_changed" });
+        }).observe({ type: "resource" });
+    }
+
     function getAcademicYearId() {
-        return globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: getCookie("aid") });
+        const result = documentYear();
+        if (result.conflict) throw apiError("PROFILE_CONTEXT_CHANGED");
+        return MeshSubjectContext.requireAcademicYearId({ explicit: result.academicYearId });
     }
 
     const apiMessages = {
@@ -269,6 +342,7 @@
         const subsystem = getCookie("subsystem_id") || "9";
         return {
             profileContext,
+            organizationId: yearScope?.organizationId,
             currentRole: getCookie("aupd_current_role"),
             headers: {
                 "Accept": "application/json",
@@ -290,7 +364,7 @@
         } catch {
             throw apiError("PROFILE_CONTEXT_CHANGED");
         }
-        if (!expected || current.currentRole !== expected.currentRole ||
+        if (!expected || current.organizationId !== expected.organizationId || current.currentRole !== expected.currentRole ||
             Object.keys(current.headers).some(key => current.headers[key] !== expected.headers?.[key])) {
             throw apiError("PROFILE_CONTEXT_CHANGED");
         }
@@ -312,6 +386,7 @@
 
         let response;
         try {
+            noteYearRequest(url);
             response = await fetch(url, { ...options, headers, credentials: "include" });
         } catch {
             throw apiError("API_NETWORK_ERROR");
@@ -448,6 +523,8 @@
         reportJournalContext,
         getCookie,
         getAcademicYearId,
+        readJournalYear,
+        noteYearRequest,
         captureApiContext,
         assertApiContext,
         requireApiProfile,

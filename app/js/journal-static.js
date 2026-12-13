@@ -149,6 +149,9 @@
         const profile = await core.apiFetch(url, {}, context);
         const organizationId = globalThis.MeshSubjectContext.normalizeMa003Id(profile?.school_integration_id);
         if (!organizationId) throw schoolRulesError("SCHOOL_INTEGRATION_ID_MISSING");
+        if (context.organizationId && context.organizationId !== String(organizationId)) {
+            throw schoolRulesError("PROFILE_CONTEXT_CHANGED");
+        }
         return { profileId, academicYearId, organizationId };
     }
 
