@@ -119,7 +119,13 @@
     transition: border-color var(--tr-fast), background-color var(--tr-fast), transform var(--tr-fast);
 }
 
-.shortcut-tile:hover .shortcut-icon {
+.shortcut-tile:disabled,
+#openReportsScreenBtn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.shortcut-tile:enabled:hover .shortcut-icon {
     border-color: var(--primary);
     background: var(--primary-soft);
     transform: translateY(-1px);

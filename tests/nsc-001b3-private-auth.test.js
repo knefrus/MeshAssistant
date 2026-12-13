@@ -319,10 +319,15 @@ for (const incognito of [false, true]) {
         const h = harness({ incognito });
         delete h.state.values.aid;
         const result = await panelState(h);
-        assert.equal(result.state, "year_missing");
+        assert.equal(result.state, "profile_only");
         assert.equal(result.diagnostic.code, "ACADEMIC_YEAR_MISSING");
-        assert.equal(result.diagnostic.http, null);
-        assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        assert.equal(result.diagnostic.http, 200);
+        const requests = h.calls.filter(c => c.type === "fetch");
+        assert.equal(requests.length, 1);
+        assert.equal("aid" in requests[0].options.headers, false);
+        assert.equal(result.profileId, undefined);
+        assert.equal(result.academicYearId, undefined);
+        await assert.rejects(h.context(), code("ACADEMIC_YEAR_MISSING"));
         h.change("aid", "82");
         assert.equal((await panelState(h)).state, "authorized");
         h.change("aupd_token", "");
@@ -452,8 +457,10 @@ test("MA-AUTH-001 missing year shows safe diagnostics without requiring another 
     h.env.chrome.cookies.getAll = async () => Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: "1" }));
     h.state.response = { status: 503, ok: false };
     const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
-    const nodes = {};
+    const controls = [{}, {}];
+    const nodes = { dashboardRoot: { style: {}, querySelectorAll: () => controls } };
     const env = vm.createContext({
+        MeshSubjectContext: h.env.MeshSubjectContext,
         document: { getElementById: id => nodes[id] ??= { style: {} } },
         window: {}, currentIsClassJournal: false, journalWindowId: null,
         assistantsAccordion: null, assistantsSectionLabel: null, homeroomAccordion: null, homeroomSectionLabel: null,
@@ -464,13 +471,20 @@ test("MA-AUTH-001 missing year shows safe diagnostics without requiring another 
         source.indexOf("async function requestTeacherSession(")), env);
     env.applyPageAssistantsState(await panelState(h));
     assert.equal(nodes.logoutAction.hidden, true);
+    delete h.state.response;
     const aid = h.state.values.aid;
     delete h.state.values.aid;
     env.applyPageAssistantsState(await panelState(h));
     h.state.values.aid = aid;
-    assert.equal(nodes.logoutAction.hidden, false);
+    assert.equal(nodes.logoutAction.hidden, true);
+    assert.equal(nodes.dashboardRoot.style.display, "flex");
+    assert.ok(controls.every(c => c.disabled));
+    assert.equal(env.currentIsClassJournal, false);
+    assert.match(nodes.teacherSessionTitle.textContent, /Профиль учителя подтверждён/);
     assert.equal(nodes.journalLinks.hidden, true);
-    assert.match(nodes.teacherSessionMessage.textContent, /оставайтесь в журнале/);
+    assert.match(nodes.teacherSessionMessage.textContent, /журнал передаст учебный год/);
+    const html = fs.readFileSync(path.join(app, "sidepanel.html"), "utf8");
+    assert.ok(html.includes('id="sessionDiagnostic"') && html.indexOf('id="sessionDiagnostic"') < html.indexOf('id="logoutAction"'));
     assert.equal(nodes.sessionDiagnostic.hidden, false);
     assert.match(nodes.sessionDiagnosticText.textContent, /ACADEMIC_YEAR_MISSING/);
     assert.match(nodes.sessionDiagnosticText.textContent, /aupd_token/);
@@ -480,8 +494,8 @@ test("MA-AUTH-001 missing year shows safe diagnostics without requiring another 
     assert.equal(nodes.sessionDiagnostic.hidden, true);
     assert.equal(nodes.journalLinks.hidden, false);
     assert.equal(nodes.logoutAction.hidden, true);
-    delete h.state.response;
     env.applyPageAssistantsState(await panelState(h));
+    assert.ok(controls.every(c => !c.disabled));
     assert.equal(nodes.logoutAction.hidden, true);
 });
 
@@ -508,7 +522,7 @@ test("MA-AUTH-001 year refusal remains visible during retries and page notificat
 
 test("MA-AUTH-001 distinguishes missing and rejected aid at the actual lookup without exposing it", async () => {
     const h = harness();
-    for (const [value, stage, year] of [["", "root", "missing"], ["2026", "root", "invalid"], ["bad", "page", "invalid"]]) {
+    for (const [value, stage, year] of [["2026", "root", "invalid"], ["bad", "page", "invalid"]]) {
         h.state.cookieOverride = (q, c) => q.name === "aid" && (stage === "root" || q.url.includes("/teacher"))
             ? (value ? { ...c, value } : null) : c;
         const result = await panelState(h);
@@ -533,7 +547,7 @@ test("MA-AUTH-001 recovery waits for a loaded journal and preserves another usab
         h.state.secondTab = null;
         h.state.tab.status = "complete";
         delete h.state.values.aid;
-        assert.equal((await ask()).state, "year_missing");
+        assert.equal((await ask()).state, "profile_only");
         h.state.tab.active = false;
         assert.equal((await ask()).reloadTabId, undefined);
         h.change("aid", "82");
@@ -608,7 +622,7 @@ test("MA-AUTH-001 a later empty enumeration cannot erase the primary lookup evid
     delete h.state.values.aid;
     h.env.chrome.cookies.getAll = async () => [];
     const result = await panelState(h);
-    assert.equal(result.state, "year_missing");
+    assert.equal(result.state, "profile_only");
     assert.equal(result.diagnostic.cookies.root.aupd_token.present, false);
     assert.deepEqual(Array.from(result.diagnostic.readNames), ["aupd_token", "profile_id", "subsystem_id", "aupd_current_role"]);
     assert.doesNotMatch(JSON.stringify(result), /synthetic-token|901|9:9/);
@@ -620,7 +634,7 @@ test("MA-AUTH-001 a foreign diagnostic store cannot supply flags in either mode"
         delete h.state.values.aid;
         h.env.chrome.cookies.getAll = async () => [{ name: "aid", value: "private", storeId: incognito ? "0" : "1" }];
         const result = await panelState(h);
-        assert.equal(result.state, "year_missing");
+        assert.equal(result.state, "profile_only");
         assert.equal(result.diagnostic.cookies, null);
     }
 });
@@ -673,12 +687,12 @@ test("MA-AUTH-001 primary read separates journal and shared cookie scopes even w
         })[q.name] });
         h.env.chrome.cookies.getAll = async () => [];
         const result = await panelState(h);
-        assert.equal(result.state, "year_missing");
+        assert.equal(result.state, "profile_only");
         assert.deepEqual({ ...result.diagnostic.cookieScopes }, {
             aupd_token: "shared", profile_id: "journal", subsystem_id: "journal", aupd_current_role: "unknown"
         });
         assert.doesNotMatch(JSON.stringify(result), /synthetic-token|untrusted|mos\.ru|901|9:9/);
-        assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        assert.equal(h.calls.filter(c => c.type === "fetch").length, 1);
         assert.equal((await h.send({ action: "teacher_session:state", windowId: 7 }, { tab: h.state.tab })).diagnostic, undefined);
     }
 });
@@ -689,18 +703,94 @@ test("MA-AUTH-001 after token recovery the journal must confirm year and profile
         const messages = [];
         h.env.chrome.runtime.sendMessage = async m => messages.push(m);
         delete h.state.values.aid;
-        assert.equal((await panelState(h)).state, "year_missing");
+        assert.equal((await panelState(h)).state, "profile_only");
         h.change("aupd_token", "");
         h.state.update(11, { status: "complete" }, h.state.tab);
         assert.ok(messages.some(m => m.type === "mesh_context_changed" && m.reason === "journal_routing_changed"));
         assert.equal((await panelState(h)).state, "signed_out");
         h.change("aupd_token", "synthetic-token");
-        assert.equal((await panelState(h)).state, "year_missing");
-        assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        assert.equal((await panelState(h)).state, "profile_only");
+        assert.equal(h.calls.filter(c => c.type === "fetch").length, 2);
         h.change("aid", "83");
         const result = await panelState(h);
         assert.equal(result.state, "authorized");
         assert.equal(result.academicYearId, "83");
-        assert.equal(h.calls.filter(c => c.type === "fetch").length, 1);
+        assert.equal(h.calls.filter(c => c.type === "fetch").length, 3);
     }
 });
+
+for (const incognito of [false, true]) {
+    test("MA-AUTH-002 only a trusted panel can check a yearless profile, private=" + incognito, async () => {
+        const h = harness({ incognito });
+        delete h.state.values.aid;
+        const message = { action: "teacher_session:state", windowId: 7, panel: true };
+        for (const sender of [{ tab: h.state.tab }, { url: h.env.chrome.runtime.getURL("report.html") }]) {
+            const result = await h.send(message, sender);
+            assert.notEqual(result.state, "authorized");
+            assert.notEqual(result.state, "profile_only");
+            assert.equal(result.diagnostic, undefined);
+        }
+        assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        for (const [status, state] of [[401, "signed_out"], [403, "denied"], [503, "unavailable"], [200, "invalid_profile"]]) {
+            h.state.response = { ok: status === 200, status, json: async () => ({}) };
+            const result = await panelState(h);
+            assert.equal(result.state, state);
+            assert.equal(result.diagnostic.http, status);
+            assert.equal(result.diagnostic.stage, "profile");
+            assert.doesNotMatch(JSON.stringify(result), /synthetic-token|901|9:9/);
+        }
+    });
+
+    test("MA-AUTH-002 one-sided aid or foreign store cannot downgrade to profile only, private=" + incognito, async () => {
+        for (const missing of ["root", "page", "store"]) {
+            const h = harness({ incognito });
+            h.state.cookieOverride = (q, cookie) => {
+                if (q.name !== "aid") return cookie;
+                if (missing === "store") return { ...cookie, storeId: "other" };
+                return (q.url.includes("/teacher") ? "page" : "root") === missing ? null : cookie;
+            };
+            assert.equal((await panelState(h)).state, "checking");
+            assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        }
+    });
+
+    test("MA-AUTH-002 stale yearless confirmation is discarded, private=" + incognito, async () => {
+        for (const mutate of [
+            h => { h.state.values.profile_id = "902"; },
+            h => { h.state.values.aupd_token = "changed"; },
+            h => { h.state.values.aupd_current_role = "9:8"; },
+            h => { h.state.values.aid = "82"; },
+            h => { h.state.tab.windowId = 8; },
+            h => { h.state.tab.incognito = !incognito; },
+            h => { h.state.tab.url += "/other"; },
+            h => { h.state.tab = null; },
+            h => { h.change("profile_id", "902"); h.change("profile_id", "901"); }
+        ]) {
+            const h = harness({ incognito });
+            delete h.state.values.aid;
+            h.state.afterFetch = () => mutate(h);
+            const result = await panelState(h);
+            assert.ok(!["authorized", "profile_only"].includes(result.state), String(mutate));
+            assert.equal(h.calls.filter(c => c.type === "fetch").length, 1);
+        }
+    });
+
+    test("MA-AUTH-002 old owner and reports stay locked until aid returns, private=" + incognito, async () => {
+        const h = harness({ incognito });
+        const { owner } = await h.context();
+        const data = incognito ? h.privateData : h.local;
+        data.reportHistory = [{ id: "old-report", owner: h.env.reportOwner(owner), assistantId: "skills" }];
+        h.change("aid", "");
+        assert.equal((await panelState(h)).state, "profile_only");
+        await assert.rejects(h.env.readOwnedLessonContext(owner));
+        for (const action of ["reports:list", "reports:get", "reports:delete", "reports:clear"]) {
+            const reply = await h.send({ action, windowId: 7, profileContext: owner, id: "old-report" });
+            assert.equal(reply.ok, false);
+            assert.doesNotMatch(JSON.stringify(reply), /old-report/);
+        }
+        assert.equal(data.reportHistory.length, 1);
+        h.change("aid", "82");
+        assert.equal((await panelState(h)).state, "authorized");
+        assert.equal((await h.context()).headers.aid, "82");
+    });
+}

@@ -1820,7 +1820,7 @@ async function getSmartPickCookie(url, name, storeId, scopes) {
     // The expected store ID is used for validation, not explicit routing.
     const cookie = await readLessonCookie(url, name, privateContext ? undefined : storeId);
     if (storeId !== undefined && cookie?.storeId !== storeId) {
-        if (privateContext && cookie) throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
+        if (cookie && (privateContext || name === "aid")) throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
         return "";
     }
     if (scopes && cookie) {
@@ -1830,6 +1830,7 @@ async function getSmartPickCookie(url, name, storeId, scopes) {
     try {
         return cookie?.value ? decodeURIComponent(cookie.value) : "";
     } catch {
+        if (name === "aid") throw smartPickReadError("ACADEMIC_YEAR_MISSING");
         return "";
     }
 }
@@ -1903,19 +1904,21 @@ async function readLessonTabContext(tab, trace) {
     }
     if (!privateContext && isSplitSessionMode()) await assertLiveLessonTab(tab);
     if (lessonContextRevision !== revision ||
-        Object.keys(privateContext ? { ...headers, ...documentHeaders } : headers)
+        Object.keys({ ...headers, ...documentHeaders })
             .some(key => documentHeaders[key] !== headers[key]) ||
         !defaultToken.value ||
         headers.Authorization !== "Bearer " + decodeURIComponent(defaultToken.value)) {
         throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
     }
-    const profile = globalThis.MeshSubjectContext.normalizeProfileContext({
-        profileId: headers["profile-id"], academicYearId: headers.aid
-    });
+    const profile = trace?.panel && !headers.aid
+        ? { profileId: headers["profile-id"] }
+        : globalThis.MeshSubjectContext.normalizeProfileContext({
+            profileId: headers["profile-id"], academicYearId: headers.aid
+        });
     const role = [headers["x-mes-roleid"], headers["x-mes-globalroleid"]].join(":");
     const owner = { ...profile, tabId: tab.id, windowId: tab.windowId, storeId,
         ...(isSplitSessionMode() && { role }) };
-    return { owner, headers, revision };
+    return { owner, headers, revision, ...(!headers.aid && { profileTab: tab }) };
 }
 
 function requireInitiatingProfile(expected, owner) {
@@ -2072,7 +2075,8 @@ async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS
     const [token, profileId, aid, subsystemId, currentRole] = values;
     let year;
     try {
-        year = globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: aid });
+        // Only the trusted panel may check a profile before the year cookie appears.
+        if (aid || !trace?.panel) year = globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: aid });
     } catch (error) {
         // Only classify the effective cookie. Never attach its value to an error.
         error.year = aid ? "invalid" : "missing";
@@ -2095,7 +2099,7 @@ async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS
         "x-mes-subsystem": "teacherweb",
         ...(token ? { "Authorization": `Bearer ${token}` } : {}),
         ...(profileId ? { "profile-id": String(profileId) } : {}),
-        "aid": year,
+        ...(year ? { "aid": year } : {}),
         "x-mes-hostid": String(sub),
         "x-mes-roleid": String(sub),
         ...(globalRole ? { "x-mes-globalroleid": globalRole } : {})
@@ -2784,13 +2788,24 @@ async function findSchoolMosTab(preferredWindowId = null, { requireWindow = fals
 const pendingTeacherChecks = new Map();
 const activeHomeworkRoutes = new Map();
 
+// A yearless profile is never an operation owner. Re-read the originating live tab only.
+async function assertTeacherContext(context) {
+    if (!context.profileTab) return assertLessonTabContext(context);
+    const current = await readLessonTabContext(context.profileTab, { panel: true });
+    if (!current.profileTab || current.revision !== context.revision ||
+        current.owner.storeId !== context.owner.storeId ||
+        Object.keys({ ...context.headers, ...current.headers }).some(key => context.headers[key] !== current.headers[key])) {
+        throw smartPickReadError("PROFILE_CONTEXT_CHANGED");
+    }
+}
+
 async function confirmTeacherSession(context) {
     const { owner, revision, headers } = context;
     const pending = pendingTeacherChecks.get(owner.tabId);
     if (pending?.revision === revision && sameSessionOwner(pending.owner, owner)) return pending.result;
 
     const result = (async () => {
-        await assertLessonTabContext(context);
+        await assertTeacherContext(context);
         const url = MOS_SCHOOL_ORIGIN + "/api/ej/core/teacher/v1/teacher_profiles/" +
             encodeURIComponent(owner.profileId) + "?with_assigned_groups=true&with_replacement_groups=true";
         let response;
@@ -2800,7 +2815,7 @@ async function confirmTeacherSession(context) {
             throw smartPickReadError("TEACHER_CHECK_UNAVAILABLE");
         }
         const http = Number.isInteger(response.status) ? response.status : null;
-        const recheck = () => assertLessonTabContext(context).catch(error => {
+        const recheck = () => assertTeacherContext(context).catch(error => {
             throw Object.assign(error, { http });
         });
         const failure = code => Object.assign(smartPickReadError(code), { http });
@@ -2856,7 +2871,8 @@ async function readAvailableTeacherContext(windowId, trace) {
             if (trace) trace.stage = "profile";
             const http = await confirmTeacherSession(context);
             if (trace) Object.assign(trace, { stage: "recheck", http });
-            await assertLessonTabContext(context);
+            if (context.profileTab) trace.cookies = await describeSessionCookies(tab.url, context.owner.storeId);
+            await assertTeacherContext(context);
             return { ...context, tab };
         } catch (error) {
             if (error.code === "PROFILE_CONTEXT_CHANGED") throw error;
@@ -2912,6 +2928,11 @@ async function readPanelTeacherSession(windowId, panel = false, needsSessionRefr
         const trace = { stage: "navigation", store: "unchecked", http: null, panel, needsSessionRefresh };
         try {
             const context = await readAvailableTeacherContext(windowId, trace);
+            if (context.profileTab) {
+                const { store, http, cookies, readNames, cookieScopes } = trace;
+                return { state: "profile_only", diagnostic: { stage: "profile", code: "ACADEMIC_YEAR_MISSING",
+                    year: "missing", store, http, cookies, readNames, cookieScopes } };
+            }
             const { profileId, academicYearId, windowId: journalWindowId } = context.owner;
             return { state: "authorized", url: context.tab.url, profileId, academicYearId, journalWindowId };
         } catch (error) {
