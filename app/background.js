@@ -2847,8 +2847,7 @@ async function readAvailableTeacherContext(windowId, trace) {
         }
         try {
             if (trace) Object.assign(trace, {
-                stage: "tab", store: "unchecked", storeId: undefined, readNames: undefined, cookieScopes: undefined, http: null, url: tab.url,
-                reloadTabId: tab.active && tab.windowId === windowId && tab.status === "complete" ? tab.id : undefined
+                stage: "tab", store: "unchecked", storeId: undefined, readNames: undefined, cookieScopes: undefined, http: null, url: tab.url
             });
             const context = await readLessonTabContext(tab, trace);
             if (scope.storeId !== null && scope.storeId !== context.owner.storeId) {
@@ -2938,8 +2937,6 @@ async function readPanelTeacherSession(windowId, panel = false, needsSessionRefr
                 ? await describeSessionCookies(url, trace.storeId) : null;
             const pageOnly = stage === "token" && !cookies?.root.aupd_token.present && cookies?.page.aupd_token.present;
             return { state: pageOnly ? "cookie_mismatch" : state,
-                ...(needsSessionRefresh && state === "year_missing" && year === "missing" &&
-                    Number.isInteger(trace.reloadTabId) && { reloadTabId: trace.reloadTabId }),
                 diagnostic: { stage, code, store, http, cookies, year, readNames: trace.readNames, cookieScopes: trace.cookieScopes } };
         }
     }

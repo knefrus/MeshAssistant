@@ -435,7 +435,7 @@ function formatSessionDiagnostic({ stage, code, store, http, cookies, year, read
     return lines.join("\n");
 }
 
-function applyPageAssistantsState({ state, diagnostic, offerReload, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
+function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
     const isSchoolMos = state === "authorized" && isSchoolMosUrl(resolvedUrl);
     const lostWorkspace = currentIsClassJournal && !isSchoolMos;
     if (isSchoolMos) hasAuthorizedTeacherSession = true;
@@ -487,7 +487,6 @@ function applyPageAssistantsState({ state, diagnostic, offerReload, url: resolve
         const details = document.getElementById("sessionDiagnostic");
         details.hidden = !diagnostic;
         document.getElementById("reloginHint").hidden = state !== "year_missing";
-        document.getElementById("journalReloadOffer").hidden = !offerReload;
         document.getElementById("sessionDiagnosticText").textContent = diagnostic ? formatSessionDiagnostic(diagnostic) : "";
         const copy = {
             loading_journal: ["Журнал загружается", "После загрузки проверим подключение."],
@@ -542,24 +541,6 @@ function applyPageAssistantsState({ state, diagnostic, offerReload, url: resolve
 
 // Each panel starts cold, including a new window after a browser restart.
 let needsSessionRefresh = true;
-let offeredJournalTab = null;
-let reloadedJournalTab = null;
-
-async function reloadJournalOnce() {
-    const id = offeredJournalTab;
-    if (!Number.isInteger(id) || id === reloadedJournalTab) return;
-    offeredJournalTab = null;
-    const request = teacherSessionRequest;
-    const tab = await chrome.tabs.get(id).catch(() => null);
-    if (request !== teacherSessionRequest) return;
-    if (!needsSessionRefresh || !tab?.active || tab.id !== id || tab.windowId !== currentWindowId ||
-        typeof tab.incognito !== "boolean" || tab.incognito !== chrome.extension?.inIncognitoContext ||
-        tab.status !== "complete" || !MeshSubjectContext.isTeacherWorkspaceUrl(tab.url)) {
-        return requestTeacherSession({ retries: 0 });
-    }
-    reloadedJournalTab = id;
-    await chrome.tabs.reload(id, { bypassCache: true }).catch(() => requestTeacherSession({ retries: 0 }));
-}
 
 async function requestTeacherSession({ invalidate = false, retries = 2 } = {}) {
     clearTimeout(contextRetryTimer);
@@ -577,14 +558,10 @@ async function requestTeacherSession({ invalidate = false, retries = 2 } = {}) {
     }
     if (result?.state === "authorized") {
         needsSessionRefresh = false;
-        reloadedJournalTab = null;
     } else if (["missing", "workspace_missing", "signed_out"].includes(result?.state)) {
         needsSessionRefresh = true;
     }
-    const id = result?.reloadTabId;
-    offeredJournalTab = needsSessionRefresh && result?.state === "year_missing" &&
-        Number.isInteger(id) && id !== reloadedJournalTab && (!retry || id === offeredJournalTab) ? id : null;
-    applyPageAssistantsState({ ...(result || { state: "unavailable" }), offerReload: offeredJournalTab !== null });
+    applyPageAssistantsState(result || { state: "unavailable" });
     if (retry) {
         contextRetryTimer = setTimeout(() => requestTeacherSession({ retries: retries - 1 }), 450);
     }
@@ -598,11 +575,6 @@ document.querySelectorAll(".link-btn[data-url]").forEach(btn => {
             url: btn.dataset.url
         });
     });
-});
-
-document.getElementById("reloadJournalOnce").addEventListener("click", () => {
-    document.getElementById("journalReloadOffer").hidden = true;
-    reloadJournalOnce();
 });
 
 const checkConnectionBtn = document.getElementById("checkConnection");
@@ -687,7 +659,7 @@ restoreConnectionBtn.addEventListener("click", async event => {
         });
         const after = await journalRecoveryTarget(storeId);
         if (!sameContext(after) || after.token) throw new Error("Removal not verified");
-        connectionNotice.textContent = "Токен авторизации удалён. Обновите страницу журнала вручную.";
+        connectionNotice.textContent = "Токен авторизации удалён. Перейдите на вкладку журнала и нажмите F5 или кнопку обновления в браузере.";
     } catch {
         connectionNotice.textContent = started
             ? "Восстановление прервано. Cookie aupd_token могла быть удалена. Проверьте вход в журнал."

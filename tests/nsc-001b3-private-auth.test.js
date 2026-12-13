@@ -528,7 +528,7 @@ test("MA-AUTH-001 recovery waits for a loaded journal and preserves another usab
         h.state.secondTab = null;
         h.state.tab.status = "complete";
         delete h.state.values.aid;
-        assert.equal((await ask()).reloadTabId, 11);
+        assert.equal((await ask()).state, "year_missing");
         h.state.tab.active = false;
         assert.equal((await ask()).reloadTabId, undefined);
         h.change("aid", "82");
@@ -536,47 +536,31 @@ test("MA-AUTH-001 recovery waits for a loaded journal and preserves another usab
     }
 });
 
-test("MA-AUTH-001 recovery resets after last journal loss and permits one explicit reload", async () => {
+test("MA-AUTH-001 recovery resets after last journal loss without offering a reload", async () => {
     const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
     const start = source.indexOf("let needsSessionRefresh");
-    const requests = [], reloads = [], rendered = [];
+    const requests = [], rendered = [];
     let reply = { state: "authorized" };
-    const tab = { id: 11, windowId: 7, incognito: false, active: true, status: "complete", url: "https://school.mos.ru/teacher/journal" };
     const env = vm.createContext({
         teacherSessionRequest: 0, currentIsClassJournal: false, contextRetryTimer: null, currentWindowId: 7,
         clearTimeout() {}, setTimeout() { throw Error("unexpected retry"); },
         applyPageAssistantsState: state => rendered.push(state),
-        sendMessageToBackground: async msg => { requests.push(msg.needsSessionRefresh); return { ...reply }; },
-        MeshSubjectContext: harness().env.MeshSubjectContext,
-        chrome: { extension: { inIncognitoContext: false }, tabs: {
-            get: async () => ({ ...tab }), reload: async id => reloads.push(id)
-        } }
+        sendMessageToBackground: async msg => { requests.push(msg.needsSessionRefresh); return { ...reply }; }
     });
     vm.runInContext(source.slice(start, source.indexOf("document.querySelectorAll", start)), env);
     const ask = () => env.requestTeacherSession({ retries: 0 });
     await ask();
     reply = { state: "missing" };
     await ask();
-    reply = { state: "year_missing", reloadTabId: 11 };
+    reply = { state: "year_missing" };
     await ask();
     assert.deepEqual(requests, [true, false, true]);
-    assert.equal(rendered.at(-1).offerReload, true);
-    assert.deepEqual(reloads, []);
-    await Promise.all([env.reloadJournalOnce(), env.reloadJournalOnce()]);
-    assert.deepEqual(reloads, [11]);
-    await ask();
-    assert.equal(rendered.at(-1).offerReload, false);
+    assert.equal(rendered.at(-1).state, "year_missing");
+    assert.equal(rendered.at(-1).offerReload, undefined);
     reply = { state: "authorized" };
     await ask();
     await ask();
     assert.equal(requests.at(-1), false);
-    reply = { state: "missing" };
-    await ask();
-    reply = { state: "year_missing", reloadTabId: 11 };
-    await ask();
-    tab.incognito = true;
-    await env.reloadJournalOnce();
-    assert.deepEqual(reloads, [11]);
 });
 
 test("MA-AUTH-001 journal link rechecks even when the target is already active", async () => {

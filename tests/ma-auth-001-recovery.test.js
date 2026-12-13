@@ -126,7 +126,7 @@ test("MA-AUTH-001 successful token removal prompts for a manual reload only", as
         h.data.splice(1, 1);
         await h.recover();
         assert.deepEqual(h.data.map(c => c.name), ["profile_id"]);
-        assert.match(h.nodes.connectionNotice.textContent, /Обновите страницу журнала вручную/);
+        assert.match(h.nodes.connectionNotice.textContent, /F5.*или.*кнопку.*браузер/);
         assert.deepEqual(h.reloads, []);
     }
 });
@@ -215,6 +215,8 @@ test("MA-AUTH-001 changed private token during confirmation requires a new decis
 
 test("MA-AUTH-001 dialog discloses shared sign-out and defaults to cancellation", () => {
     const html = fs.readFileSync(path.join(app, "sidepanel.html"), "utf8");
+    assert.doesNotMatch(html, /reloadJournalOnce|Обновить вкладку журнала/);
+    assert.match(html, /id="reloginHint"[\s\S]*?Добро пожаловать!/);
     const dialog = html.match(/<dialog id="restoreDialog"[\s\S]*?<\/dialog>/)[0];
     assert.match(dialog, /общую cookie авторизации.*mos\.ru/);
     assert.match(dialog, /повторный вход.*связанн/);
