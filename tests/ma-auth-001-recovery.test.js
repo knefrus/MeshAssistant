@@ -19,17 +19,25 @@ function harness(incognito = false) {
         extension: { inIncognitoContext: incognito },
         tabs: {
             query: async ({ windowId, active }) => active && windowId === 7 ? [{ ...tab }] : [],
-            update: async (id, { url }) => updates.push({ id, url })
+        },
+        scripting: {
+            async executeScript({ target, func, args }) {
+                updates.push({ id: target.tabId, frames: [...target.frameIds], url: args[0] });
+                return [{ result: func(...args) }];
+            }
         }
     };
-    const env = vm.createContext({ chrome, currentWindowId: 7, currentIsClassJournal: false,
-        document: { getElementById: node } });
+    const button = { textContent: " Выход ", matches: () => false, closest: () => null,
+        checkVisibility: () => true, clicks: 0, click() { this.clicks++; } };
+    const env = vm.createContext({ location: { href: tab.url }, chrome, currentWindowId: 7, currentIsClassJournal: false,
+        document: { getElementById: node, visibilityState: "visible", querySelectorAll: selector =>
+            selector === 'button[type="button"][data-qa-id="MenuItemDropdown"]' ? [button] : [] } });
     vm.runInContext(fs.readFileSync(path.join(app, "js/subject-context.js"), "utf8"), env);
     const start = source.indexOf("const logoutButton =");
     assert.ok(start >= 0);
     vm.runInContext(source.slice(start, source.indexOf('document.getElementById("openLastReportBtn")', start)), env);
     const click = () => nodes.journalLogout.click({ isTrusted: true });
-    return { chrome, tab, nodes, updates, env, click,
+    return { button, chrome, tab, nodes, updates, env, click,
         async confirm(change = () => {}, value = "logout") {
             const pending = click();
             await new Promise(resolve => setImmediate(resolve));
@@ -50,14 +58,15 @@ test("MA-AUTH-001 single action and NexusUI warning, no direct cookie or network
     assert.match(card, /id="journalLogout"/);
     assert.match(html, /<dialog id="logoutDialog"[\s\S]*снова войти в МЭШ[\s\S]*связанных сервисов mos\.ru[\s\S]*value="cancel" autofocus/);
     assert.doesNotMatch(html, /aupd_token|restoreConnection|checkConnection|sessionDiagnostic/);
-    assert.doesNotMatch(source.slice(source.indexOf("const logoutButton ="), source.indexOf('document.getElementById("openLastReportBtn")')), /cookies|fetch|reload|storage|tabs\.create/);
+    assert.doesNotMatch(source.slice(source.indexOf("const logoutButton ="), source.indexOf('document.getElementById("openLastReportBtn")')), /cookies|fetch|reload|storage|tabs\.(create|update)|login\.mos\.ru/);
 });
 
 for (const mode of [false, true]) {
-    test("confirmed logout navigates the existing tab exactly once, incognito=" + mode, async () => {
+    test("confirmed logout clicks the journal menu item once, incognito=" + mode, async () => {
         const h = harness(mode);
         await h.confirm(() => h.click());
-        assert.deepEqual(h.updates, [{ id: 11, url: "https://login.mos.ru/sps/login/logout?aupd=11&post_logout_redirect_uri=https%3A%2F%2Fschool.mos.ru%2F" }]);
+        assert.deepEqual(h.updates, [{ id: 11, frames: [0], url: h.tab.url }]);
+        assert.equal(h.button.clicks, 1);
     });
 }
 for (const patch of [{ id: 12 }, { windowId: 8 }, { incognito: true }, { active: false },
@@ -100,11 +109,27 @@ test("other origin, ambiguous tabs and non-split mode fail closed", async () => 
     await h.click();
     assert.ok(!h.nodes.logoutDialog.open);
 });
-test("navigation failure offers manual logout without retry", async () => {
+test("script failure offers manual logout without retry", async () => {
     const h = harness();
     let attempts = 0;
-    h.chrome.tabs.update = async () => { attempts++; throw Error(); };
+    h.chrome.scripting.executeScript = async () => { attempts++; throw Error(); };
     await h.confirm();
     assert.equal(attempts, 1);
     assert.match(h.nodes.logoutNotice.textContent, /меню профиля/);
 });
+for (const [reason, change] of Object.entries({
+    closed: h => { h.env.document.querySelectorAll = () => []; },
+    duplicate: h => { h.env.document.querySelectorAll = () => [h.button, h.button]; },
+    hidden: h => { h.button.checkVisibility = () => false; },
+    disabled: h => { h.button.matches = () => true; },
+    unrelated: h => { h.button.textContent = "Выход из раздела"; },
+    background: h => { h.env.document.visibilityState = "hidden"; },
+    navigated: h => { h.env.location.href += "/other"; }
+})) {
+    test("native logout skips " + reason, async () => {
+        const h = harness();
+        await h.confirm(() => change(h));
+        assert.equal(h.button.clicks, 0);
+        assert.match(h.nodes.logoutNotice.textContent, /меню профиля/);
+    });
+}
