@@ -2066,7 +2066,14 @@ async function getSmartPickSchoolHeaders(includeJson = false, storeId, url = MOS
         getSmartPickCookie(url, "subsystem_id", storeId),
         getSmartPickCookie(url, "aupd_current_role", storeId)
     ]);
-    const year = globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: aid });
+    let year;
+    try {
+        year = globalThis.MeshSubjectContext.requireAcademicYearId({ cookieAid: aid });
+    } catch (error) {
+        // Only classify the effective cookie. Never attach its value to an error.
+        error.year = aid ? "invalid" : "missing";
+        throw error;
+    }
     if (!token || !globalThis.MeshSubjectContext.normalizeMa003Id(profileId)) {
         const error = new Error("Не подтверждён профиль для чтения материалов.");
         error.code = "PROFILE_CONTEXT_MISSING";
@@ -2902,11 +2909,13 @@ async function readPanelTeacherSession(windowId, panel = false) {
             };
             const code = typeof error?.code === "string" && Object.hasOwn(states, error.code) ? error.code : "CHECK_FAILED";
             const state = states[code] || "unavailable";
+            const year = code === "ACADEMIC_YEAR_MISSING" && ["missing", "invalid"].includes(error.year)
+                ? error.year : undefined;
             if (!panel) return { state };
             const cookies = await describeSessionCookies(url);
             const pageOnly = stage === "token" && !cookies?.root.aupd_token.present && cookies?.page.aupd_token.present;
             return { state: pageOnly ? "cookie_mismatch" : state,
-                diagnostic: { stage, code, store, http, cookies } };
+                diagnostic: { stage, code, store, http, cookies, year } };
         }
     }
     if (!Number.isInteger(windowId)) return { state: "missing" };

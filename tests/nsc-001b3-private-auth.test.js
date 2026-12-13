@@ -471,3 +471,37 @@ test("MA-AUTH-001 diagnostic text stays local and is cleared on recovery", async
     assert.equal(nodes.sessionDiagnostic.hidden, true);
     assert.equal(nodes.sessionDiagnosticText.textContent, "");
 });
+
+test("MA-AUTH-001 year refusal remains visible during retries and page notifications", async () => {
+    const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
+    const start = source.indexOf("async function requestTeacherSession(");
+    const rendered = [], timers = [];
+    const env = vm.createContext({
+        teacherSessionRequest: 0, currentIsClassJournal: false, contextRetryTimer: null,
+        clearTimeout() {}, setTimeout(fn) { timers.push(fn); },
+        applyPageAssistantsState: result => rendered.push(result.state),
+        sendMessageToBackground: async () => ({ state: "year_missing" })
+    });
+    vm.runInContext(source.slice(start, source.indexOf("document.querySelectorAll", start)), env);
+    await env.requestTeacherSession();
+    await timers.shift()();
+    await timers.shift()();
+    await env.requestTeacherSession({ invalidate: true });
+    assert.deepEqual(rendered, ["checking", "year_missing", "year_missing", "year_missing", "year_missing"]);
+    env.currentIsClassJournal = true;
+    await env.requestTeacherSession({ invalidate: true });
+    assert.equal(rendered.at(-2), "checking");
+});
+
+test("MA-AUTH-001 distinguishes missing and rejected aid at the actual lookup without exposing it", async () => {
+    const h = harness();
+    for (const [value, stage, year] of [["", "root", "missing"], ["2026", "root", "invalid"], ["bad", "page", "invalid"]]) {
+        h.state.cookieOverride = (q, c) => q.name === "aid" && (stage === "root" || q.url.includes("/teacher"))
+            ? (value ? { ...c, value } : null) : c;
+        const result = await panelState(h);
+        assert.equal(result.diagnostic.stage, stage);
+        assert.equal(result.diagnostic.year, year);
+        assert.doesNotMatch(JSON.stringify(result), /2026|bad|synthetic-token/);
+    }
+    assert.equal(h.calls.some(c => c.type === "fetch"), false);
+});

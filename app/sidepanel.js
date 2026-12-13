@@ -414,8 +414,9 @@ function isSchoolMosUrl(url = "") {
 let teacherSessionRequest = 0;
 let hasAuthorizedTeacherSession = false;
 
-function formatSessionDiagnostic({ stage, code, store, http, cookies }) {
+function formatSessionDiagnostic({ stage, code, store, http, cookies, year }) {
     const lines = [stage + " · " + code, "Cookie Store: " + store, "HTTP: " + (http ?? "нет ответа")];
+    if (year) lines.push("aid: " + (year === "invalid" ? "неверный формат" : "нет доступного значения"));
     if (!cookies) lines.push("Сведения о cookies недоступны");
     else for (const [scope, label] of [["root", "Корень"], ["page", "Страница"]]) {
         const flags = cookies[scope];
@@ -481,7 +482,9 @@ function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", pr
         const copy = {
             workspace_missing: ["Откройте рабочую страницу учителя", "На открытой странице МЭШ не удалось распознать журнал."],
             year_mismatch: ["Учебный год не совпадает", "Для страницы журнала и корневого адреса указаны разные учебные годы. Обновите журнал."],
-            year_missing: ["Не подтверждён учебный год", "Выберите учебный год в журнале и обновите вкладку."],
+            year_missing: ["Не подтверждён учебный год", diagnostic?.year === "invalid"
+                ? "Формат идентификатора учебного года не распознан. Откройте диагностику подключения."
+                : "Журнал не передал доступный идентификатор учебного года. Откройте диагностику подключения."],
             store_unverified: ["Не удалось проверить хранилище вкладки", "Дождитесь загрузки журнала и вернитесь в панель."],
             incomplete: ["Не удалось определить профиль", "Откройте рабочую страницу учителя и обновите вкладку."],
             cookie_mismatch: ["Данные сессии различаются", "Данные входа для страницы журнала и корневого адреса не совпадают. Обновите журнал."],
@@ -531,7 +534,8 @@ function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", pr
 async function requestTeacherSession({ invalidate = false, retries = 2 } = {}) {
     clearTimeout(contextRetryTimer);
     const request = ++teacherSessionRequest;
-    if (invalidate || !currentIsClassJournal) applyPageAssistantsState({ state: "checking" });
+    // Keep an existing refusal readable while rechecking. Revoke active access immediately.
+    if (request === 1 || (invalidate && currentIsClassJournal)) applyPageAssistantsState({ state: "checking" });
     const result = await sendMessageToBackground({ action: "teacher_session:state" })
         .catch(() => ({ state: "unavailable" }));
     if (request !== teacherSessionRequest) return;
