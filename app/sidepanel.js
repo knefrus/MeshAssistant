@@ -486,15 +486,14 @@ function applyPageAssistantsState({ state, diagnostic, offerReload, url: resolve
         const status = state === "signed_out" && hasAuthorizedTeacherSession ? "lost" : state;
         const details = document.getElementById("sessionDiagnostic");
         details.hidden = !diagnostic;
+        document.getElementById("reloginHint").hidden = state !== "year_missing";
         document.getElementById("journalReloadOffer").hidden = !offerReload;
         document.getElementById("sessionDiagnosticText").textContent = diagnostic ? formatSessionDiagnostic(diagnostic) : "";
         const copy = {
             loading_journal: ["Журнал загружается", "После загрузки проверим подключение."],
             workspace_missing: ["Откройте рабочую страницу учителя", "На открытой странице МЭШ не удалось распознать журнал."],
             year_mismatch: ["Учебный год не совпадает", "Для страницы журнала и корневого адреса указаны разные учебные годы. Обновите журнал."],
-            year_missing: ["Не подтверждён учебный год", diagnostic?.year === "invalid"
-                ? "Формат идентификатора учебного года не распознан. Откройте диагностику подключения."
-                : "Журнал не передал доступный идентификатор учебного года. Откройте диагностику подключения."],
+            year_missing: ["Не подтверждён учебный год", "Журнал открыт, но расширению пока недоступны данные учебного года."],
             store_unverified: ["Не удалось проверить хранилище вкладки", "Дождитесь загрузки журнала и вернитесь в панель."],
             incomplete: ["Не удалось определить профиль", "Откройте рабочую страницу учителя и обновите вкладку."],
             cookie_mismatch: ["Данные сессии различаются", "Данные входа для страницы журнала и корневого адреса не совпадают. Обновите журнал."],

@@ -463,6 +463,12 @@ test("MA-AUTH-001 diagnostic text stays local and is cleared on recovery", async
     vm.runInContext(source.slice(source.indexOf("function isSchoolMosUrl("),
         source.indexOf("async function requestTeacherSession(")), env);
     env.applyPageAssistantsState(await panelState(h));
+    assert.equal(nodes.reloginHint.hidden, true);
+    env.applyPageAssistantsState({ state: "year_missing" });
+    assert.equal(nodes.reloginHint.hidden, false);
+    env.applyPageAssistantsState({ state: "missing" });
+    assert.equal(nodes.reloginHint.hidden, true);
+    env.applyPageAssistantsState(await panelState(h));
     assert.equal(nodes.sessionDiagnostic.hidden, false);
     assert.match(nodes.sessionDiagnosticText.textContent, /HTTP: 503/);
     assert.match(nodes.sessionDiagnosticText.textContent, /Основное чтение · aupd_token, profile_id, aid/);
