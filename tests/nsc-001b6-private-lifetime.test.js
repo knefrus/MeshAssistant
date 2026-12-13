@@ -6,19 +6,21 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../app/js/private-storage.js"), "utf8");
 
-function harness(initialWindows) {
+function harness(initialWindows, beforeComplete = () => {}) {
     // Keep the database backing even after the last window closes, as observed
     // when Chrome briefly reuses an off-the-record partition.
     const data = new Map();
     let windows = initialWindows;
     let lock = Promise.resolve();
-    function openContext(incognito = true) {
+    function openContext(incognito = true, documentWindow) {
         const listeners = [];
         const storage = vm.runInNewContext(source + "\nMeshPrivateStorage", {
+            document: documentWindow ? {} : undefined,
             chrome: {
                 extension: { inIncognitoContext: incognito },
                 runtime: { getManifest: () => ({ incognito: "split" }) },
                 windows: {
+                    getCurrent: async () => documentWindow,
                     getAll: async () => windows,
                     onCreated: { addListener: fn => listeners.push(fn) },
                     onRemoved: { addListener: fn => listeners.push(fn) }
@@ -53,7 +55,7 @@ function harness(initialWindows) {
                                     clear: () => data.clear()
                                 })
                             };
-                            setImmediate(() => tx.oncomplete());
+                            setImmediate(() => { beforeComplete(); tx.oncomplete(); });
                             return tx;
                         }
                     };
@@ -97,4 +99,39 @@ test("overlapping windows and concurrent init retain history, but a reused parti
     await assert.rejects(resumed.storage.get("reportHistory", 2), /matching live private window/);
     assert.deepEqual((await reopened.storage.get("reportHistory", 3)).reportHistory, ["new session"]);
     await assert.rejects(browser.openContext(false).storage.get("reportHistory"), /split incognito/);
+});
+
+test("a replacement window queued before commit cannot see the previous report", async () => {
+    let read;
+    const browser = harness([privateWindow(1)], () => {
+        if (read) return;
+        browser.setWindows([privateWindow(2)]);
+        read = browser.openContext().storage.get("reportHistory", 2);
+    });
+    await browser.openContext().storage.set({ reportHistory: ["late"] }, 1);
+    assert.deepEqual(Object.keys(await read), []);
+});
+
+test("a panel write queued before a window replacement cannot seed new preferences", async () => {
+    const browser = harness([privateWindow(1)]);
+    const panel = browser.openContext(true, privateWindow(1));
+    const pending = panel.storage.set({ settings: { themeMode: "dark" } });
+    browser.setWindows([privateWindow(2)]);
+    await assert.rejects(pending, /matching live private window/);
+    assert.deepEqual(Object.keys(await browser.openContext().storage.get("settings", 2)), []);
+});
+
+test("maintenance can follow an overlapping window but cannot overwrite or remove new data", async () => {
+    const browser = harness([privateWindow(1), privateWindow(2)]);
+    const { storage } = browser.openContext();
+    await storage.set({ pending: [1, 2] }, 1);
+    const { privateWindowIds } = await storage.get(["pending", "privateWindowIds"]);
+    browser.setWindows([privateWindow(2)]);
+    await storage.set({ pending: [2] }, privateWindowIds);
+    assert.deepEqual((await storage.get("pending", 2)).pending, [2]);
+    browser.setWindows([privateWindow(3)]);
+    await storage.set({ pending: [3] }, 3);
+    await assert.rejects(storage.set({ pending: [2] }, privateWindowIds), /matching live/);
+    await assert.rejects(storage.remove("pending", privateWindowIds), /matching live/);
+    assert.deepEqual((await storage.get("pending", 3)).pending, [3]);
 });

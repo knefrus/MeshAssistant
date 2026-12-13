@@ -157,7 +157,7 @@ async function writeWorkingStorageValues(values, privateWindowId) {
     }
 }
 
-async function removeWorkingStorageValues(keys) {
+async function removeWorkingStorageValues(keys, privateWindowId) {
     await ensurePrivateWorkingStorageContext();
     const groups = new Map();
     for (const logicalKey of Array.isArray(keys) ? keys : [keys]) {
@@ -169,7 +169,9 @@ async function removeWorkingStorageValues(keys) {
 
     try {
         for (const [area, storageKeys] of groups) {
-            await area.remove(storageKeys.length === 1 ? storageKeys[0] : storageKeys);
+            const selector = storageKeys.length === 1 ? storageKeys[0] : storageKeys;
+            if (isIncognitoStorageContext()) await area.remove(selector, privateWindowId);
+            else await area.remove(selector);
         }
     } catch (error) {
         if (isIncognitoStorageContext()) throw privateStorageUnavailableError(error);
@@ -473,7 +475,9 @@ async function writeLessonsRunState(state) {
         return null;
     }
     const normalized = migrateLessonsRunState(state);
-    await writeWorkingStorageValues({ [LESSONS_RUN_STORAGE_KEY]: normalized });
+    const windowId = lessonRunWindowId(normalized?.owner);
+    if (isIncognitoStorageContext() && !Number.isInteger(windowId)) throw privateStorageUnavailableError();
+    await writeWorkingStorageValues({ [LESSONS_RUN_STORAGE_KEY]: normalized }, windowId);
     return normalized;
 }
 
@@ -521,9 +525,13 @@ async function readActiveLessonsRunState() {
 let lessonRunRoute = null;
 const detachedLessonTabs = new Map();
 
-function broadcastLessonsPanelUpdate(owner, payload) {
-    const windowId = lessonRunRoute?.source === owner?.tabId &&
+function lessonRunWindowId(owner) {
+    return lessonRunRoute?.source === owner?.tabId &&
         sameSessionOwner(lessonRunRoute?.current, owner) ? lessonRunRoute.current.windowId : owner?.windowId;
+}
+
+function broadcastLessonsPanelUpdate(owner, payload) {
+    const windowId = lessonRunWindowId(owner);
     if (!Number.isInteger(windowId)) return;
     try {
         chrome.runtime.sendMessage({
@@ -696,21 +704,24 @@ function validateScenarioLaunchUrl(rawUrl) {
     };
 }
 
-async function readPendingCloseTabs() {
-    const data = await readWorkingStorageValues(LESSONS_CLOSE_TABS_STORAGE_KEY);
-    return Array.isArray(data?.[LESSONS_CLOSE_TABS_STORAGE_KEY])
-        ? data[LESSONS_CLOSE_TABS_STORAGE_KEY]
-        : [];
+async function readPendingCloseTabs(windowId) {
+    // Cleanup has no initiating tab. Keep the window snapshot from the same
+    // transaction as the list so a delayed update cannot restore old entries.
+    const keys = isIncognitoStorageContext()
+        ? [LESSONS_CLOSE_TABS_STORAGE_KEY, "privateWindowIds"] : LESSONS_CLOSE_TABS_STORAGE_KEY;
+    const data = await readWorkingStorageValues(keys, windowId);
+    const entries = data[LESSONS_CLOSE_TABS_STORAGE_KEY];
+    return { list: Array.isArray(entries) ? entries : [], windows: data.privateWindowIds };
 }
 
-async function writePendingCloseTabs(entries) {
+async function writePendingCloseTabs(entries, windowId) {
     const list = Array.isArray(entries) ? entries : [];
     if (!list.length) {
-        await removeWorkingStorageValues(LESSONS_CLOSE_TABS_STORAGE_KEY);
+        await removeWorkingStorageValues(LESSONS_CLOSE_TABS_STORAGE_KEY, windowId);
         clearLessonsAlarmSafe(LESSONS_CLOSE_TABS_ALARM_NAME);
         return [];
     }
-    await writeWorkingStorageValues({ [LESSONS_CLOSE_TABS_STORAGE_KEY]: list });
+    await writeWorkingStorageValues({ [LESSONS_CLOSE_TABS_STORAGE_KEY]: list }, windowId);
     return list;
 }
 
@@ -776,10 +787,10 @@ function scheduleNextCloseTabsAlarm(entries, now = Date.now()) {
 async function untrackPendingCloseTab(tabId) {
     if (tabId === undefined || tabId === null) return;
     await withPendingCloseTabsLock(async () => {
-        const list = await readPendingCloseTabs();
+        const { list, windows } = await readPendingCloseTabs();
         const filtered = list.filter((e) => e && e.tabId !== tabId);
         if (filtered.length !== list.length) {
-            await writePendingCloseTabs(filtered);
+            await writePendingCloseTabs(filtered, windows);
             scheduleNextCloseTabsAlarm(filtered);
         }
     });
@@ -787,7 +798,7 @@ async function untrackPendingCloseTab(tabId) {
 
 async function cleanupDueBackgroundTabs({ forceRunId = null, now = Date.now() } = {}) {
     return withPendingCloseTabsLock(async () => {
-        const list = await readPendingCloseTabs();
+        const { list, windows } = await readPendingCloseTabs();
         if (!list.length) return;
 
         const currentSessionId = await getOrCreateBrowserSessionId();
@@ -843,12 +854,12 @@ async function cleanupDueBackgroundTabs({ forceRunId = null, now = Date.now() } 
             }
         }
 
-        await writePendingCloseTabs(remaining);
+        await writePendingCloseTabs(remaining, windows);
         scheduleNextCloseTabsAlarm(remaining, now);
     });
 }
 
-async function registerPendingCloseTab({ tabId, runId = null, lessonId = null, validation, holdMs = LESSON_BG_TAB_HOLD_MS }) {
+async function registerPendingCloseTab({ tabId, windowId, runId = null, lessonId = null, validation, holdMs = LESSON_BG_TAB_HOLD_MS }) {
     const now = Date.now();
     const closeAt = now + holdMs;
     const browserSessionId = await getOrCreateBrowserSessionId();
@@ -866,10 +877,10 @@ async function registerPendingCloseTab({ tabId, runId = null, lessonId = null, v
     };
 
     await withPendingCloseTabsLock(async () => {
-        const list = await readPendingCloseTabs();
+        const { list } = await readPendingCloseTabs(windowId);
         const filtered = list.filter((e) => e && e.tabId !== tabId);
         filtered.push(entry);
-        await writePendingCloseTabs(filtered);
+        await writePendingCloseTabs(filtered, windowId);
         scheduleNextCloseTabsAlarm(filtered, now);
     });
 
@@ -933,6 +944,7 @@ async function openLessonTab(url, { active = false, holdMs = LESSON_BG_TAB_HOLD_
     if (!active && holdMs > 0) {
         await registerPendingCloseTab({
             tabId: createRes.tabId,
+            windowId: beforeOpen.owner.windowId,
             runId,
             lessonId,
             validation,
@@ -2975,7 +2987,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (action === "private_settings:read" && isSplitPrivateContext() &&
         sender?.tab?.incognito === true && sender.frameId === 0 &&
         sender.tab.url?.startsWith(MOS_SCHOOL_ORIGIN + "/")) {
-        globalThis.MeshPrivateStorage.get("settings")
+        globalThis.MeshPrivateStorage.get("settings", sender.tab.windowId ?? null)
             .then(({ settings }) => sendResponse({ ok: true, settings }))
             .catch(() => sendResponse({ ok: false }));
         return true;

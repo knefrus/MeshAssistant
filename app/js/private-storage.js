@@ -27,11 +27,18 @@
 
     async function transaction(apply, windowId) {
         if (!isPrivate()) throw new Error("Private storage requires split incognito");
+        // Bind panel and report preferences before waiting for another transaction.
+        if (windowId === undefined && typeof document !== "undefined") {
+            const current = await chrome.windows.getCurrent();
+            if (!current?.incognito || !Number.isInteger(current.id)) throw new Error("Missing private window");
+            windowId = current.id;
+        }
         return navigator.locks.request("meshassistant-private-storage", async () => {
             const windows = await chrome.windows.getAll({ windowTypes: ["normal", "popup"] });
             const live = windows.filter(window => window.incognito === true && Number.isInteger(window.id))
                 .map(window => window.id);
-            const authorized = live.length > 0 && (windowId === undefined || live.includes(windowId));
+            const authorized = live.length > 0 && (windowId === undefined ||
+                (Array.isArray(windowId) ? windowId.some(id => live.includes(id)) : live.includes(windowId)));
             const db = await open();
             return new Promise((resolve, reject) => {
                 let result;
@@ -82,8 +89,8 @@
         set: (values, windowId) => transaction(store => {
             for (const [key, value] of Object.entries(values)) store.put(value, key);
         }, windowId),
-        remove: keys => transaction(store => {
+        remove: (keys, windowId) => transaction(store => {
             for (const key of list(keys)) store.delete(key);
-        })
+        }, windowId)
     });
 })();

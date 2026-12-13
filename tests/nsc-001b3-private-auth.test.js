@@ -249,3 +249,57 @@ test("split private history ignores normal records even when the profile and yea
     const list = await h.send({ action: "reports:list", windowId: 7 });
     assert.deepEqual(Array.from(list.reports, report => report.id), ["private-history"]);
 });
+
+test("late private queue and settings requests retain the originating window", async () => {
+    const h = harness();
+    const { owner } = await h.context();
+    h.env.MeshPrivateStorage = {
+        remove: async () => {},
+        async set(data, id) {
+            if (id === owner.windowId) throw new Error("window closed");
+            Object.assign(h.privateData, data);
+        },
+        async get(key, id) {
+            if (id === owner.windowId) throw new Error("window closed");
+            return { settings: { themeMode: "dark" } };
+        }
+    };
+    await assert.rejects(h.env.writeLessonsRunState({ owner, runId: "old", queue: [] }),
+        code("PRIVATE_STORAGE_UNAVAILABLE"));
+    assert.deepEqual(h.privateData, {});
+    const result = await h.send({ action: "private_settings:read" }, { tab: h.state.tab, frameId: 0 });
+    assert.equal(result.ok, false);
+});
+
+test("late registration of a background tab cannot enter another private session", async () => {
+    const h = harness();
+    const windowId = h.state.tab.windowId;
+    const storage = h.env.MeshPrivateStorage;
+    h.env.MeshPrivateStorage = {
+        ...storage,
+        async set(data, id) {
+            if (id === windowId) throw new Error("window closed");
+            await storage.set(data);
+        }
+    };
+    await assert.rejects(h.env.registerPendingCloseTab({
+        tabId: 99, windowId, runId: "old", lessonId: 123, validation: {}
+    }), code("PRIVATE_STORAGE_UNAVAILABLE"));
+    assert.equal(h.privateData.meshLessonsPendingCloseTabs, undefined);
+});
+
+test("delayed tab cleanup cannot copy remaining entries into a replacement session", async () => {
+    const h = harness();
+    const key = "meshLessonsPendingCloseTabs";
+    const old = [{ tabId: 1 }, { tabId: 2 }];
+    h.env.MeshPrivateStorage = {
+        remove: async () => {},
+        async get() { return { [key]: old, privateWindowIds: [7, 8] }; },
+        async set(data, windows) {
+            if (windows?.includes(7) && windows.includes(8)) throw new Error("session ended");
+            Object.assign(h.privateData, data);
+        }
+    };
+    await assert.rejects(h.env.untrackPendingCloseTab(1), code("PRIVATE_STORAGE_UNAVAILABLE"));
+    assert.deepEqual(h.privateData, {});
+});
