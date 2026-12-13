@@ -355,16 +355,9 @@ test("MA-AUTH-001 unverified store and cookie API error do not imply logout", as
 test("MA-AUTH-001 conflicting path cookies are never used as fallback or disclosed", async () => {
     const h = harness();
     h.state.cookieOverride = (q, c) => q.name === "aid" && q.url.includes("/teacher") ? { ...c, value: "83" } : c;
-    h.env.chrome.cookies.getAll = async ({ url }) => [
-        ...Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: "1", domain: ".mos.ru", path: "/" })),
-        ...(url.includes("/teacher") ? [{ name: "aid", value: "83", storeId: "1", domain: "school.mos.ru", path: "/teacher" }] : [])
-    ];
     const result = await panelState(h);
     assert.equal(result.state, "checking");
-    assert.equal(result.diagnostic.cookies.page.aid.conflict, true);
-    assert.equal(result.diagnostic.cookies.page.aid.multiplePaths, true);
-    assert.equal(result.diagnostic.cookies.page.aid.multipleDomains, true);
-    assert.equal(result.diagnostic.cookies.root.aid.present, true);
+    assert.equal(result.diagnostic.stage, "year_mismatch");
     assert.doesNotMatch(JSON.stringify(result), /synthetic-token|901|82|83|9:9|mos.ru|teacher\/journal/);
     assert.equal(h.calls.some(c => c.type === "fetch"), false);
     assert.equal((await h.send({ action: "teacher_session:state", windowId: 7 }, { tab: h.state.tab })).diagnostic, undefined);
@@ -405,17 +398,17 @@ test("MA-AUTH-001 same URL load completion wakes the panel after late store enum
     assert.equal((await panelState(h)).state, "authorized");
 });
 
-test("MA-AUTH-001 token scoped only to the page never authorizes the root API", async () => {
-    const h = harness();
-    delete h.state.values.aupd_token;
-    h.env.chrome.cookies.getAll = async ({ url }) => url.includes("/teacher") ?
-        [{ name: "aupd_token", value: "private details" }] : [];
-    const result = await panelState(h);
-    assert.equal(result.state, "cookie_mismatch");
-    assert.equal(result.diagnostic.cookies.root.aupd_token.present, false);
-    assert.equal(result.diagnostic.cookies.page.aupd_token.present, true);
-    assert.equal(h.calls.some(c => c.type === "fetch"), false);
-});
+for (const incognito of [false, true]) {
+    test("page-only token never authorizes the root API, private=" + incognito, async () => {
+        const h = harness({ incognito });
+        h.state.cookieOverride = (q, c) => q.name === "aupd_token" && q.url !== h.state.tab.url ? null : c;
+        const result = await panelState(h);
+        assert.equal(result.state, "cookie_mismatch");
+        assert.doesNotMatch(JSON.stringify(result), /synthetic-token|901|mos\.ru/);
+        assert.equal(h.calls.some(c => c.type === "fetch"), false);
+        assert.ok(h.calls.every(c => c.name === "aupd_token" && c.storeId === undefined));
+    });
+}
 
 test("MA-AUTH-001 unsupported school page does not prove logout or expose its URL", async () => {
     const h = harness({ url: "https://school.mos.ru/unknown?private=123" });
@@ -452,9 +445,8 @@ test("MA-AUTH-001 panel stops after two retries, explains year conflict and igno
     assert.equal(requests, 4);
 });
 
-test("MA-AUTH-001 missing year shows safe diagnostics without requiring another login", async () => {
+test("MA-AUTH-001 missing year keeps the catalog visible without requiring another login", async () => {
     const h = harness();
-    h.env.chrome.cookies.getAll = async () => Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: "1" }));
     h.state.response = { status: 503, ok: false };
     const source = fs.readFileSync(path.join(app, "sidepanel.js"), "utf8");
     const controls = [{}, {}];
@@ -470,33 +462,25 @@ test("MA-AUTH-001 missing year shows safe diagnostics without requiring another 
     vm.runInContext(source.slice(source.indexOf("function isSchoolMosUrl("),
         source.indexOf("async function requestTeacherSession(")), env);
     env.applyPageAssistantsState(await panelState(h));
-    assert.equal(nodes.logoutAction.hidden, true);
+    assert.equal(nodes.dashboardRoot.style.display, "none");
     delete h.state.response;
     const aid = h.state.values.aid;
     delete h.state.values.aid;
     env.applyPageAssistantsState(await panelState(h));
     h.state.values.aid = aid;
-    assert.equal(nodes.logoutAction.hidden, true);
     assert.equal(nodes.dashboardRoot.style.display, "flex");
     assert.ok(controls.every(c => c.disabled));
     assert.equal(env.currentIsClassJournal, false);
     assert.match(nodes.teacherSessionTitle.textContent, /Профиль учителя подтверждён/);
     assert.equal(nodes.journalLinks.hidden, true);
     assert.match(nodes.teacherSessionMessage.textContent, /журнал передаст учебный год/);
-    const html = fs.readFileSync(path.join(app, "sidepanel.html"), "utf8");
-    assert.ok(html.includes('id="sessionDiagnostic"') && html.indexOf('id="sessionDiagnostic"') < html.indexOf('id="logoutAction"'));
-    assert.equal(nodes.sessionDiagnostic.hidden, false);
-    assert.match(nodes.sessionDiagnosticText.textContent, /ACADEMIC_YEAR_MISSING/);
-    assert.match(nodes.sessionDiagnosticText.textContent, /aupd_token/);
-    assert.doesNotMatch(nodes.sessionDiagnosticText.textContent, /synthetic-token|901|82|9:9/);
+    env.applyPageAssistantsState({ state: "year_missing" });
+    assert.doesNotMatch(nodes.teacherSessionMessage.textContent, /диагностик|выйдите|перезайдите/i);
     env.applyPageAssistantsState({ state: "missing" });
-    assert.equal(nodes.sessionDiagnosticText.textContent, "");
-    assert.equal(nodes.sessionDiagnostic.hidden, true);
     assert.equal(nodes.journalLinks.hidden, false);
-    assert.equal(nodes.logoutAction.hidden, true);
     env.applyPageAssistantsState(await panelState(h));
     assert.ok(controls.every(c => !c.disabled));
-    assert.equal(nodes.logoutAction.hidden, true);
+    assert.equal(nodes.dashboardRoot.style.display, "flex");
 });
 
 test("MA-AUTH-001 year refusal remains visible during retries and page notifications", async () => {
@@ -595,47 +579,14 @@ test("MA-AUTH-001 journal link rechecks even when the target is already active",
     assert.equal(h.calls.length, 0);
 });
 
-test("MA-AUTH-001 diagnostic enumeration follows the verified route at both URLs", async () => {
+test("panel receives only reason metadata when a confirmed profile has no year", async () => {
     for (const incognito of [false, true]) {
         const h = harness({ incognito });
         delete h.state.values.aid;
-        const queries = [];
-        h.env.chrome.cookies.getAll = async query => {
-            queries.push(query);
-            if (incognito ? "storeId" in query : query.storeId !== "0") return [];
-            return Object.entries(h.state.values).map(([name, value]) => ({ name, value, storeId: incognito ? "1" : "0" }));
-        };
-        const { diagnostic } = await panelState(h);
-        assert.equal(diagnostic.code, "ACADEMIC_YEAR_MISSING");
-        assert.deepEqual(queries.map(q => q.url), ["https://school.mos.ru", h.state.tab.url]);
-        for (const scope of ["root", "page"]) {
-            assert.equal(diagnostic.cookies[scope].aupd_token.present, true);
-            assert.equal(diagnostic.cookies[scope].aid.present, false);
-        }
-        assert.equal(queries.every(q => incognito ? !("storeId" in q) : q.storeId === "0"), true);
-        assert.doesNotMatch(JSON.stringify(diagnostic), /storeId|synthetic-token|901/);
-    }
-});
-
-test("MA-AUTH-001 a later empty enumeration cannot erase the primary lookup evidence", async () => {
-    const h = harness({ incognito: false });
-    delete h.state.values.aid;
-    h.env.chrome.cookies.getAll = async () => [];
-    const result = await panelState(h);
-    assert.equal(result.state, "profile_only");
-    assert.equal(result.diagnostic.cookies.root.aupd_token.present, false);
-    assert.deepEqual(Array.from(result.diagnostic.readNames), ["aupd_token", "profile_id", "subsystem_id", "aupd_current_role"]);
-    assert.doesNotMatch(JSON.stringify(result), /synthetic-token|901|9:9/);
-});
-
-test("MA-AUTH-001 a foreign diagnostic store cannot supply flags in either mode", async () => {
-    for (const incognito of [false, true]) {
-        const h = harness({ incognito });
-        delete h.state.values.aid;
-        h.env.chrome.cookies.getAll = async () => [{ name: "aid", value: "private", storeId: incognito ? "0" : "1" }];
         const result = await panelState(h);
         assert.equal(result.state, "profile_only");
-        assert.equal(result.diagnostic.cookies, null);
+        assert.deepEqual(Object.keys(result.diagnostic).sort(), ["code", "http", "stage", "store"]);
+        assert.doesNotMatch(JSON.stringify(result), /synthetic-token|901|9:9|aupd_token|mos\.ru/);
     }
 });
 
@@ -674,26 +625,6 @@ test("MA-AUTH-001 last journal closes, link or manual reopen waits for complete 
         const restored = await ask();
         assert.equal(restored.state, "authorized");
         assert.equal(restored.academicYearId, "83");
-    }
-});
-
-test("MA-AUTH-001 primary read separates journal and shared cookie scopes even when enumeration is empty", async () => {
-    for (const incognito of [false, true]) {
-        const h = harness({ incognito });
-        delete h.state.values.aid;
-        h.state.cookieOverride = (q, c) => c && ({ ...c, domain: ({
-            aupd_token: ".mos.ru", profile_id: "school.mos.ru", subsystem_id: ".school.mos.ru",
-            aupd_current_role: "untrusted.invalid"
-        })[q.name] });
-        h.env.chrome.cookies.getAll = async () => [];
-        const result = await panelState(h);
-        assert.equal(result.state, "profile_only");
-        assert.deepEqual({ ...result.diagnostic.cookieScopes }, {
-            aupd_token: "shared", profile_id: "journal", subsystem_id: "journal", aupd_current_role: "unknown"
-        });
-        assert.doesNotMatch(JSON.stringify(result), /synthetic-token|untrusted|mos\.ru|901|9:9/);
-        assert.equal(h.calls.filter(c => c.type === "fetch").length, 1);
-        assert.equal((await h.send({ action: "teacher_session:state", windowId: 7 }, { tab: h.state.tab })).diagnostic, undefined);
     }
 });
 

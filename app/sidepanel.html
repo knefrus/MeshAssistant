@@ -122,14 +122,6 @@
                 <p id="teacherSessionMessage" class="empty-state-desc" role="status" aria-live="polite">
                     Ассистенты появятся после подтверждения авторизации.
                 </p>
-                <details id="sessionDiagnostic" hidden>
-                    <summary>Диагностика подключения</summary>
-                    <div class="empty-state-desc" id="sessionDiagnosticText"></div>
-                </details>
-                <div id="logoutAction" hidden>
-                    <button type="button" class="btn btn-secondary empty-state-btn" id="journalLogout" aria-haspopup="dialog">Выйти из МЭШ</button>
-                    <p id="logoutNotice" class="empty-state-desc" role="status"></p>
-                </div>
             </div>
 
             <div id="journalLinks">
@@ -673,15 +665,6 @@
             </div>
         </div>
         <div id="assistantModalHost" class="assistant-modal-body"></div>
-    </dialog>
-
-    <dialog id="logoutDialog" class="guide-dialog" aria-labelledby="logoutTitle" aria-describedby="logoutWarning">
-        <div class="guide-header"><span class="guide-title" id="logoutTitle">Выйти из МЭШ?</span></div>
-        <form method="dialog" class="guide-body">
-            <p id="logoutWarning">Сохраните изменения перед выходом. Вам потребуется снова войти в МЭШ. Возможен выход из связанных сервисов mos.ru во всех окнах этого профиля в текущем режиме Chrome.</p>
-            <button type="submit" class="btn btn-secondary" value="cancel" autofocus>Отмена</button>
-            <button type="submit" class="btn btn-danger" value="logout">Выйти из МЭШ</button>
-        </form>
     </dialog>
 
     <dialog id="guideDialog" class="guide-dialog">

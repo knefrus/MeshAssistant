@@ -414,24 +414,7 @@ function isSchoolMosUrl(url = "") {
 let teacherSessionRequest = 0;
 let hasAuthorizedTeacherSession = false;
 
-function formatYearDiagnostic(d) {
-    if (!d || (d.code !== "ACADEMIC_YEAR_MISSING" && d.stage !== "profile")) return "";
-    const known = ["aupd_token", "profile_id", "aid", "subsystem_id", "aupd_current_role"];
-    const names = match => known.filter(match).join(", ") || "нет";
-    const lines = [
-        d.stage + " · " + d.code, "Cookie Store: " + d.store, "HTTP: " + (d.http ?? "нет ответа"),
-        "aid: " + (d.year === "invalid" ? "неверный формат" : d.readNames?.includes("aid") ? "есть" : "нет доступного значения"),
-        "Основное чтение: " + (d.readNames ? names(key => d.readNames.includes(key)) : "нет сведений")
-    ];
-    for (const [scope, label] of [["root", "Корень"], ["page", "Страница"]]) {
-        const flags = d.cookies?.[scope];
-        lines.push(label + ": " + (flags ? names(key => flags[key]?.present) : "снимок недоступен"));
-        if (flags) lines.push("Конфликт: " + names(key => flags[key]?.conflict));
-    }
-    return lines.join("\n");
-}
-
-function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
+function applyPageAssistantsState({ state, url: resolvedUrl = "", profileId = null, academicYearId = null, journalWindowId: confirmedWindowId = null }) {
     const isSchoolMos = state === "authorized" && isSchoolMosUrl(resolvedUrl) &&
         Boolean(globalThis.MeshSubjectContext.normalizeProfileContext({ profileId, academicYearId }));
     const profileOnly = state === "profile_only";
@@ -487,18 +470,13 @@ function applyPageAssistantsState({ state, diagnostic, url: resolvedUrl = "", pr
     if (notClassJournalHint) {
         notClassJournalHint.style.display = isSchoolMos ? "none" : "block";
         const status = state === "signed_out" && hasAuthorizedTeacherSession ? "lost" : state;
-        document.getElementById("logoutAction").hidden = state !== "year_missing";
         document.getElementById("journalLinks").hidden = profileOnly || state === "year_missing";
-        if (state !== "year_missing") document.getElementById("logoutNotice").textContent = "";
-        const report = formatYearDiagnostic(diagnostic);
-        document.getElementById("sessionDiagnostic").hidden = !report;
-        document.getElementById("sessionDiagnosticText").textContent = report;
         const copy = {
             loading_journal: ["Журнал загружается", "После загрузки проверим подключение."],
             workspace_missing: ["Авторизуйтесь в журнале", "Откройте Кабинет учителя."],
             year_mismatch: ["Учебный год не совпадает", "Данные об учебном годе или профиле расходятся. Обновите страницу журнала."],
             profile_only: ["Профиль учителя подтверждён", "Можно просматривать список ассистентов. Запуск и отчёты станут доступны, когда журнал передаст учебный год."],
-            year_missing: ["Не удалось подтвердить учебный год", "Если расписание уже открыто, оставайтесь в журнале. Раскройте диагностику подключения."],
+            year_missing: ["Не удалось подтвердить учебный год", "Откройте расписание в Кабинете учителя. Если оно уже открыто, обновите страницу журнала."],
             store_unverified: ["Не удалось проверить хранилище вкладки", "Дождитесь загрузки журнала и вернитесь в панель."],
             incomplete: ["Не удалось определить профиль", "Откройте рабочую страницу учителя и обновите вкладку."],
             cookie_mismatch: ["Данные сессии различаются", "Данные входа для страницы журнала и корневого адреса не совпадают. Обновите журнал."],
@@ -581,55 +559,6 @@ document.querySelectorAll(".link-btn[data-url]").forEach(btn => {
             url: btn.dataset.url
         });
     });
-});
-
-const logoutButton = document.getElementById("journalLogout");
-const logoutDialog = document.getElementById("logoutDialog");
-const logoutAction = document.getElementById("logoutAction");
-const logoutUrl = "https://school.mos.ru/v3/auth/logout";
-
-async function activeJournalTab() {
-    const mode = chrome.extension.inIncognitoContext;
-    if (chrome.runtime.getManifest().incognito !== "split" || typeof mode !== "boolean" ||
-        !Number.isInteger(currentWindowId)) return null;
-    const tabs = await chrome.tabs.query({ active: true, windowId: currentWindowId });
-    const [tab] = tabs;
-    if (tabs.length !== 1 || !Number.isInteger(tab?.id) || !tab.active || tab.pendingUrl ||
-        tab.windowId !== currentWindowId || tab.incognito !== mode || tab.status !== "complete" ||
-        !MeshSubjectContext.isTeacherWorkspaceUrl(tab.url)) return null;
-    return tab;
-}
-
-logoutButton.addEventListener("click", async event => {
-    if (!event.isTrusted || logoutButton.disabled || logoutAction.hidden || currentIsClassJournal) return;
-    logoutButton.disabled = true;
-    const notice = document.getElementById("logoutNotice");
-    notice.textContent = "";
-    try {
-        const original = await activeJournalTab();
-        if (!original) {
-            notice.textContent = "Откройте рабочую страницу учителя в этом окне и дождитесь загрузки.";
-            return;
-        }
-        if (logoutAction.hidden || currentIsClassJournal) return;
-        logoutDialog.returnValue = "";
-        const confirmed = await new Promise(resolve => {
-            logoutDialog.addEventListener("close", () => resolve(logoutDialog.returnValue === "logout"), { once: true });
-            logoutDialog.showModal();
-        });
-        if (!confirmed) return;
-        const tab = await activeJournalTab();
-        if (logoutAction.hidden || currentIsClassJournal || tab?.id !== original.id ||
-            tab.windowId !== original.windowId || tab.incognito !== original.incognito || tab.url !== original.url) {
-            notice.textContent = "Вкладка или состояние журнала изменились. Выход отменён.";
-            return;
-        }
-        await chrome.tabs.update(tab.id, { url: logoutUrl });
-    } catch {
-        notice.textContent = "Не удалось открыть страницу выхода. Выберите «Выход» в меню профиля МЭШ.";
-    } finally {
-        logoutButton.disabled = false;
-    }
 });
 
 document.getElementById("openLastReportBtn")?.addEventListener("click", () => openReportPage());

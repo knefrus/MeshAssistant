@@ -29,7 +29,7 @@ vm.runInContext(source.slice(cacheStart,cacheEnd)+source.slice(start,end),env);
 const base={academicYearId:15,subjectId:701,groupId:801};
 const fails=(fn,code)=>assert.rejects(fn,e=>e.code===code);
 async function main(){
-    const headers=await env.getSmartPickSchoolHeaders(false);
+    const headers=await env.getSmartPickSchoolHeaders();
     const cache=env.createSmartPickCache();
     const materials=()=>env.resolveKtpMaterialsByUuids(["synthetic-A","synthetic-B"],cache,headers);
     for(const result of [{ok:false},{network:true},{ok:true,badJson:true}]){

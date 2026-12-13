@@ -298,16 +298,6 @@ textarea,
     opacity: 0.9;
 }
 
-#sessionDiagnosticText {
-    white-space: pre-line;
-    overflow-wrap: anywhere;
-}
-
-.empty-state-btn {
-    width: 100%;
-    margin-top: var(--space-3);
-}
-
 .links-list {
     display: flex;
     flex-direction: column;
