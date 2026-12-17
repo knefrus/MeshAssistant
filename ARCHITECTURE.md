@@ -1,8 +1,8 @@
 # ARCHITECTURE.md — MeshAssistant (МЭШ Ассистент)
 
-Документ фиксирует текущее реализованное состояние расширения.
+Базовое описание версии 2.5.0. Сведения о манифесте и таймерах обновлены для ветки на основе 2.7.0.
 - Базовый коммит: cbfd764ebecb428bba6577c82be718233eef74a0
-- Версия в manifest.json: 2.5.0 (Manifest V3, без сборщиков — vanilla JS/CSS)
+- Базовая версия: 2.5.0 (Manifest V3, без сборщиков — vanilla JS/CSS)
 
 ## 1. Разрешения и область действия (manifest.json)
 
@@ -10,13 +10,15 @@
 - Host permissions: https://school.mos.ru/*, https://uchebnik.mos.ru/*.
 - Background: background.js (Service Worker).
 - Side Panel: sidepanel.html.
-- Content Scripts (инжектятся на https://school.mos.ru/* на document_idle):
-- js/content-core.js
+- Минимальная версия Chrome по манифесту — 114 (API боковой панели).
+- На https://school.mos.ru/* при document_start загружаются js/subject-context.js, js/settings.js и js/content-core.js.
+- При document_idle загружаются следующие скрипты
 - js/teacher-metrics.js
 - js/journal-static.js
 - js/assistants/skills.js
 - js/assistants/metrics.js
 - js/assistants/lessons.js
+- js/assistants/no-homework-read.js
 - content.js
 
 ## 2. Компоненты модуля «Запуск уроков»
@@ -27,7 +29,7 @@
 
 - Управляет очередью и таймером уроков (LESSON_TIMER_SECONDS = 600 сек).
 - Хранит активное состояние запуска в chrome.storage.local (meshLessonsRunState).
-- Поддерживает тики через setInterval (1 сек) и chrome.alarms (meshLessonsRunTick, период 1 мин).
+- Поддерживает тики через setInterval (15 секунд при ожидании дольше минуты, затем 1 секунда) и chrome.alarms (meshLessonsRunTick, период 1 мин).
 - Открывает фоновые вкладки сценариев (openLessonTab) и закрывает их через setTimeout (LESSON_BG_TAB_HOLD_MS = 15000 мс).
 - Выполняет автоподбор сценариев (pickScenarioForLesson) с in-memory кэшем (smartPickCache: plansByGroup, materialsByUuid, libSearch).
 - Сохраняет итоговые отчёты в chrome.storage.local (reportHistory, лимит 50 записей).

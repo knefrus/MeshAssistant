@@ -43,6 +43,14 @@
             const context = captureApiContext();
             requireApiProfile(options.profileContext, context);
             const settings = await getSettings();
+            if (!globalThis.MeshSettings.validThresholds(settings)) {
+                sendPanelUpdate({
+                    type: "error", assistantId, isError: true, showReload: false,
+                    title: "Проверьте настройки навыков",
+                    summary: "Пороги должны убывать от «Почти всегда» к «Редко». Исправьте их или сбросьте настройки."
+                });
+                return;
+            }
             const schoolRules = await loadSchoolRules();
             assertApiContext(context);
 

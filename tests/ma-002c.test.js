@@ -311,6 +311,11 @@ async function main() {
             assert.equal(ctx.env.createdTabs.length, 0);
             assert.equal((await ctx.dispatchMessage({ action: "lessons_run:open_screen" })).ok, false);
             assert.ok(ctx.env.createdAlarms.some(alarm => alarm.info.when === firstStart));
+            assert.equal(vm.runInContext("lessonsRunIntervalMs", ctx.sandbox), 15000);
+            now = firstStart - 60000;
+            await tick();
+            assert.equal(vm.runInContext("lessonsRunIntervalMs", ctx.sandbox), 1000);
+            assert.equal(ctx.env.createdTabs.length, 0);
 
             await ctx.dispatchMessage({ action: "lessons_run:pause" });
             now = firstStart + 1000;

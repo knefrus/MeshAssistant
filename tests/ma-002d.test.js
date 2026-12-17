@@ -397,6 +397,14 @@ async function main() {
 
             const listRes = await ctx.dispatchMessage({ action: "reports:list" });
             assert.equal(listRes.reports.length, 50);
+            assert.equal(listRes.total, 55);
+            const cards = await ctx.dispatchMessage({ action: "reports:list", cardsOnly: true });
+            assert.equal(cards.total, 55);
+            assert.equal(cards.reports.length, 9);
+            assert.equal(cards.reports[0].summary.classes, 55);
+            assert.ok(cards.reports.every(card => !("items" in card) && !("owner" in card)));
+            const stale = await ctx.dispatchMessage({ action: "reports:clear", expectedTotal: 50 });
+            assert.equal(stale.code, "HISTORY_CHANGED");
             assert.equal(listRes.reports[0].summary.classes, 55);
             assert.equal(listRes.reports[49].summary.classes, 6);
             assert.equal(ctx.env.localStore.get("reportHistory").length, 55);
@@ -888,6 +896,25 @@ async function main() {
             ctx.env.chrome.storage.local.set = set;
             assert.equal((await ctx.dispatchMessage(payload)).ok, true);
             assert.equal(ctx.env.localStore.get("reportHistory").length, 4);
+        } finally {
+            ctx.cleanup();
+        }
+    });
+
+    await runTest("16. Card summaries omit rows and count only the current owner", async () => {
+        const records = [
+            { id: "mine", owner: reportOwner, assistantId: "skills", items: [{ student: "fixture" }] },
+            { id: "other", owner: { ...reportOwner, profileId: "902" }, assistantId: "skills" }
+        ];
+        const ctx = loadBackground({ initialLocal: { reportHistory: records } });
+        try {
+            const cards = await ctx.dispatchMessage({ action: "reports:list", cardsOnly: true });
+            assert.equal(cards.total, 1);
+            assert.doesNotMatch(JSON.stringify(cards), /fixture|other/);
+            const detail = await ctx.dispatchMessage({ action: "reports:get", id: "mine" });
+            assert.equal(detail.report.items[0].student, "fixture");
+            assert.ok((await ctx.dispatchMessage({ action: "reports:clear", expectedTotal: 1 })).ok);
+            assert.deepEqual(Array.from(ctx.env.localStore.get("reportHistory"), r => r.id), ["other"]);
         } finally {
             ctx.cleanup();
         }

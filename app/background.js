@@ -298,6 +298,7 @@ function sendMessageToTabOnce(tabId, payload) {
 }
 
 let lessonsRunIntervalId = null;
+let lessonsRunIntervalMs = 0;
 let lessonsRunTickBusy = false;
 let runStateLockChain = Promise.resolve();
 const lastTabUrlMap = new Map();
@@ -969,12 +970,19 @@ function stopLessonsLoopIfIdle(keepAlarm = false) {
 async function ensureLessonsLoopRunning(waitUntil = null) {
     if (waitUntil > Date.now()) createLessonsAlarmSafe(LESSONS_START_ALARM_NAME, { when: waitUntil });
     else clearLessonsAlarmSafe(LESSONS_START_ALARM_NAME);
-    if (!lessonsRunIntervalId) {
-        lessonsRunIntervalId = setInterval(() => {
-            tickLessonsRun().catch(() => {});
-        }, 1000);
-    }
+    scheduleLessonTicks(waitUntil);
     createLessonsAlarmSafe(LESSONS_RUN_ALARM_NAME, { periodInMinutes: 1 });
+}
+
+// Keep the exact start alarm. Poll less often until the last minute.
+function scheduleLessonTicks(waitUntil, now = Date.now()) {
+    const interval = waitUntil - now > 60000 ? 15000 : 1000;
+    if (lessonsRunIntervalId && lessonsRunIntervalMs === interval) return;
+    if (lessonsRunIntervalId) clearInterval(lessonsRunIntervalId);
+    lessonsRunIntervalMs = interval;
+    lessonsRunIntervalId = setInterval(() => {
+        tickLessonsRun().catch(() => {});
+    }, interval);
 }
 
 function isLessonConducted(lesson) {
@@ -1306,6 +1314,22 @@ function validateHomeworkReport(raw) {
 function publicReport(record, index) {
     const { owner, ...report } = normalizeReportRecord(record, index);
     return report;
+}
+
+function reportCard(record) {
+    const { id, assistantId, createdAt, summary, summaryStats, homework } = publicReport(record);
+    const card = { id, assistantId, createdAt };
+    if (assistantId === "lessons") {
+        const { timerCompleted, total, openFailed, interruptedUnknown } = summaryStats;
+        card.summaryStats = { timerCompleted, total, openFailed, interruptedUnknown };
+    } else if (assistantId === "no-homework" && homework?.totals) {
+        const { applied, candidates, blocked, uncertain, remaining } = homework.totals;
+        card.homework = { mode: homework.mode, code: homework.code,
+            totals: { applied, candidates, blocked, uncertain, remaining } };
+    } else {
+        card.summary = { classes: summary?.classes };
+    }
+    return card;
 }
 
 async function readReportsContext(action, msg, sender) {
@@ -1784,6 +1808,7 @@ async function tickLessonsRunUnlocked({ allowBgTab = true } = {}) {
         if (!state) return;
     }
 
+    scheduleLessonTicks(state.waitUntil, now);
     snap = buildLessonsSnapshot(state, now);
     broadcastLessonsPanelUpdate(state.owner, {
         type: "progress",
@@ -3164,9 +3189,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 const data = await readWorkingStorageValues(REPORT_HISTORY_STORAGE_KEY, privateWindowId);
                 const history = Array.isArray(data?.[REPORT_HISTORY_STORAGE_KEY]) ? data[REPORT_HISTORY_STORAGE_KEY] : [];
                 if (action === "reports:list") {
-                    const reports = history.filter(r => ownsReport(r, owner)).slice(0, REPORT_HISTORY_LIMIT).map(publicReport);
+                    const owned = history.filter(r => ownsReport(r, owner));
+                    const reports = msg.cardsOnly === true
+                        ? owned.slice(0, 9).map(reportCard)
+                        : owned.slice(0, REPORT_HISTORY_LIMIT).map(publicReport);
                     await assertReportsContext(context);
-                    sendResponse?.({ ok: true, reports, profileContext });
+                    sendResponse?.({ ok: true, reports, total: owned.length, profileContext });
                     return;
                 }
 
@@ -3327,6 +3355,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                     for (const record of history) {
                         if (!ownsReport(record, owner)) retained.push(record);
                         else if (record.runId && record.finalized === true) finalizedRunIds.push(record.runId);
+                    }
+                    if (msg.expectedTotal !== undefined && msg.expectedTotal !== history.length - retained.length) {
+                        sendResponse?.({ ok: false, code: "HISTORY_CHANGED", error: "Список изменился. Проверьте число отчётов и повторите очистку." });
+                        return;
                     }
                     const update = await prepareReportHistoryWrite(retained, finalizedRunIds);
                     await assertReportsContext(context);

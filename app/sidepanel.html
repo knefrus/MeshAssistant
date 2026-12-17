@@ -175,6 +175,7 @@
                         <span>
                             <span class="link-title">Отчёты</span>
                             <span id="reportsCountMeta" class="last-report-meta"></span>
+                            <span id="storageWarning" hidden>Хранилище расширения заполнено на 90% или больше. Новые отчёты могут не сохраниться.</span>
                         </span>
                         <span class="link-arrow"><svg class="kgc-nav-arrow" aria-hidden="true" focusable="false"><use href="#kgc-nav-arrow"></use></svg></span>
                     </button>
@@ -649,7 +650,7 @@
             <button id="saveSettingsBtn" class="btn btn-primary">Сохранить</button>
             <button id="resetSettingsBtn" class="btn btn-secondary">Сброс</button>
         </div>
-        <div id="saveStatus" class="save-status"></div>
+        <div id="saveStatus" class="save-status" role="status"></div>
     </div>
 
     <!-- Резервный блок скрыт — управление и прогресс перенесены в аккордеон ассистента -->

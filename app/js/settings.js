@@ -53,7 +53,12 @@
         return normalize(settings);
     }
 
+    function validThresholds({ lowThreshold: low, midThreshold: mid, highThreshold: high }) {
+        return [low, mid, high].every(Number.isFinite) && 1 <= low && low < mid && mid < high && high <= 5;
+    }
+
     function updatePanel(next, previous = null) {
+        if (!validThresholds(next)) return Promise.reject(new RangeError("Invalid thresholds"));
         const checked = normalize(next);
         const patch = Object.fromEntries(panelKeys
             .filter(key => !previous || checked[key] !== previous[key])
@@ -64,9 +69,12 @@
             const area = chrome.extension?.inIncognitoContext === true
                 ? globalThis.MeshPrivateStorage : chrome.storage.local;
             const { settings } = await area.get("settings");
-            await area.set({ settings: { ...record(settings), ...patch } });
+            const merged = { ...record(settings), ...patch };
+            // Another panel may have edited a different threshold since we loaded.
+            if (!validThresholds(normalize(merged))) throw new RangeError("Invalid thresholds");
+            await area.set({ settings: merged });
         });
     }
 
-    globalThis.MeshSettings = Object.freeze({ defaults, normalize, read, updatePanel });
+    globalThis.MeshSettings = Object.freeze({ defaults, normalize, read, updatePanel, validThresholds });
 })();

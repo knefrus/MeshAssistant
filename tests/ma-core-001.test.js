@@ -99,3 +99,25 @@ test("private settings are shared by independent panels and read by the journal 
     assert.equal(journal.themeMode, "light");
     assert.equal(journal.lowThreshold, 2.1);
 });
+
+test("reject unordered or invalid thresholds and allow recovery from legacy settings", async () => {
+    const h = harness({ highThreshold: 2 });
+    const panel = h.open();
+    assert.equal(panel.validThresholds(await panel.read()), false);
+    for (const highThreshold of [2, 3.5, 6, NaN]) {
+        await assert.rejects(panel.updatePanel({ ...panel.defaults, highThreshold }), /Invalid thresholds/);
+    }
+    assert.equal(h.data().highThreshold, 2);
+    await panel.updatePanel({ ...panel.defaults, lowThreshold: 1, highThreshold: 5 });
+    assert.equal(panel.validThresholds(await panel.read()), true);
+});
+
+test("reject a conflicting threshold edit inside the shared settings lock", async () => {
+    const h = harness({});
+    const a = h.open();
+    const b = h.open();
+    const before = await a.read();
+    await a.updatePanel({ ...before, highThreshold: 3.8 }, before);
+    await assert.rejects(b.updatePanel({ ...before, midThreshold: 4 }, before), /Invalid thresholds/);
+    assert.equal((await b.read()).midThreshold, 3.5);
+});
